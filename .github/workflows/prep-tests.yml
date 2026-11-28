@@ -21,6 +21,20 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libglu1-mesa libgl1
       - run: python -m pip install -e ".[cad,dev]"
+      - name: Verify native C ABI and clean platform wheel
+        shell: bash
+        run: |
+          python -m pytest -q tests/test_mesher_v3_kernel.py
+          python -m pip wheel --no-deps -w dist .
+          python -m venv "${RUNNER_TEMP}/cmv3-wheel"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            py="${RUNNER_TEMP}/cmv3-wheel/Scripts/python.exe"
+          else
+            py="${RUNNER_TEMP}/cmv3-wheel/bin/python"
+          fi
+          "$py" -m pip install dist/*.whl numpy
+          cd "$RUNNER_TEMP"
+          "$py" -I -c "from caelab_prep.adapters.mesher_v3.kernel_bridge import is_native_loaded; assert is_native_loaded()"
       - run: python -m pytest -q tests/test_portable_packaging.py
       - run: python -m pytest -q tests/test_structured_geometry.py
       - run: python -m pytest -q tests/test_structured_adoption.py -k mismatched_original
