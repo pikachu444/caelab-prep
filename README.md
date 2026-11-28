@@ -20,6 +20,8 @@
 
 Python 백엔드에서는 STEP/BREP의 곡률 적응 tet, 준비된 곡선 블록의 Hex8/Hex20, 회전형 단차 하우징의 자동 분할, 실제 Pyramid5 전이를 갖는 단일·조립체 hex-core를 생성할 수 있습니다. 지원 CAD 조건과 실제 솔버의 요소별 판정은 [메셔 API 사용법](docs/usage.md#cad-mesher-backend)에 있습니다.
 
+별도의 V3 Python API에서 STEP 메시와 솔버 입력을 생성하는 기능을 개발 중입니다. 산업 형상별 합격 여부, 기준해와의 오차, 대형 모델 성능은 [V3 확인 범위](docs/mesher-v3-architecture-and-benchmarks.md#step-2-verification)에 기록합니다. [호출 방법](docs/usage.md#mesher-v3)
+
 | 작업 | 지원 범위 |
 |---|---|
 | RAD 편집 | INCLUDE 원문 보존, LAW1 재료·shell/solid 단면·PART 관계의 지원 필드 생성·수정 |

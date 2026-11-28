@@ -404,6 +404,27 @@ CAD 메시·MSH·케이스의 정확한 인수는 도움말에서 조회합니�
 
 OCP fixture 생성용 개발 환경은 GUI 환경과 분리합니다. CI의 `cadquery-ocp==7.8.1.1.post1`은 VTK 9.3.1을 요구하므로 GUI의 VTK 9.4 이상과 강제로 맞추지 않습니다. 제품 실행에 OCP를 추가할 필요는 없습니다. 배포 조건은 [THIRD_PARTY](../THIRD_PARTY.md), 실제 확인과 미확인은 [Windows 기록](native-windows-validation.md)을 따릅니다.
 
+<a id="mesher-v3"></a>
+
+## 개발 중인 V3 STEP 메셔
+
+소스 체크아웃에서 V3를 실행하려면 CMake 3.18 이상과 C++17/OpenMP 컴파일러를 설치한 뒤 `python -m pip install -e ".[cad]"`를 실행합니다. Windows에서는 Visual Studio 2022 C++ 빌드 도구를 사용합니다. 설치한 커널은 `caelab_prep.adapters.mesher_v3.kernel_bridge.is_native_loaded()`로 확인합니다.
+
+미리 빌드한 x64 wheel에는 네이티브 커널이 들어 있습니다. Windows에서 불러오려면 Microsoft Visual C++ x64 런타임과 `VCOMP140.dll`이 필요합니다. Ubuntu x64에서는 `libgomp.so.1`, `libstdc++`, `libgcc_s`, glibc를 사용합니다. 두 환경에서 wheel을 새 Python 가상환경에 설치하고 STEP 입력으로 메시와 CalculiX 입력 파일을 생성했습니다.
+
+다음 호출에서 목표 크기의 단위는 mm입니다. 출력 폴더에는 새 `candidate.msh`를 쓸 자리가 필요합니다. 이미 있는 동명 파일은 오류로 처리합니다.
+
+```python
+from pathlib import Path
+from caelab_prep.application.mesher_v3 import generate_mesh_v3
+
+mesh = generate_mesh_v3(Path("part.step"), Path("mesh-output"), 3.0,
+                        order=1, mode="conformal", solver_target="calculix")
+mesh.write_calculix(Path("mesh-output/part.inp"))
+```
+
+`write_calculix`는 절점·요소를 담은 메시 include를 씁니다. 구속과 하중이 있는 실행 덱에는 `export_analysis`에 원래 절점 ID별 `support_nodes`·`nodal_forces`와 탄성계수·푸아송비·밀도를 전달합니다. 셸에는 두께도 지정합니다. 해석 단위는 N, mm, Mg, s입니다. V3의 형상·정확도·성능 확인 범위는 [산업 벤치마크 기록](mesher-v3-architecture-and-benchmarks.md#step-2-verification)에 있습니다.
+
 <a id="cad-mesher-backend"></a>
 
 ## CAD 메시 생성용 Python API

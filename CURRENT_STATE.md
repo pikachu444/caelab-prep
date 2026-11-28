@@ -2,6 +2,10 @@
 
 실행 순서는 [단계 계획 앞부분](docs/execution-stages.md#execution-order)을 따릅니다. 첫 코드는 D03 표시 갱신이며 D23/D38의 기존 과업 확인, D24/D25 성능·편집 확대, D26–D31 메시·8제품 후속, D19 재료 적용, D33/D34/D36 실제 환경·전체 인수까지 이어갑니다. 이 문서의 N01–N26 상태와 7/16/3 분류는 유지합니다.
 
+## V3 STEP 메셔 개발 브랜치 — 2026-11-29
+
+Phase 3 Step 2의 로컬 구현 기준은 `61dff9d7ebd67f1b46cdd1f2d6a5d35427af37d9`, C++17 커널 기준은 `a979727fdcbdf7c4b3f3a18c61162f913d729a43`입니다. 파일을 다시 열어 기준 좌표계의 엘보, 9부품 조립체, 클레비스, 조글 셸의 형상·품질을 확인했습니다. 클레비스는 원래 STEP의 트림을 보존하고 미세 필렛 주위만 국부 분할했습니다. 미세 형상이 있는 모델 12,880개 요소와 없는 모델 4,896개 요소가 두 좌표계에서 원래 비교 검사를 통과했습니다. 단조 로드는 안쪽 쐐기층 두 겹을 확보했으나 사면체 품질 기준에서 탈락했습니다. 9부품 조립체는 회전·이동 후에도 25,604개 절점과 20,736개 요소가 대응했습니다. CalculiX 2.21에서 엘보·조립체·셸의 평형을 확인했고 두 솔버의 독립 Hex8·Tet4 경계 검산에서 하중 전달과 변위 연속성을 확인했습니다. 회전한 엘보의 CAD 경계 판정과 OpenCourant 20261011 셸의 초기 좌표 모멘트 판정은 실패했습니다. 산업·실무 검사는 39개 통과, 34개 실패, 건너뜀 0개였습니다. 기존 회귀 검사는 2,793개 통과, 246개 건너뜀이고 블라인드 CAD는 비공개 경로를 설정하지 않아 별도로 1개 건너뛰었습니다. 5개 구조 사례의 수렴 기준해 대비 정확도는 미확인입니다. 배포와 N18 종료를 보류했습니다. [점검 범위 및 측정값](docs/mesher-v3-architecture-and-benchmarks.md#step-2-verification)
+
 ## Track B-R2 3D 단면 크링클 절단·요소 계열 색상 검사 및 하이브리드 육면체 코어·회전 다중 블록 스윕 GUI — 2026-11-28
 
 - **3D 단면 크링클 절단 및 요소 계열 셀 스칼라 색상 (`MeshViewport`)**: 벡터화된 NumPy 셀 중심 계산(`np.add.reduceat`) + `vtkExtractCells` + `vtkGeometryFilter` 파이프라인으로 `set_section_slice(axis=None|'x'|'y'|'z', fraction, *, flip)` 단면 절단을 구현해 절단면에서 `Hex8`·`Wedge6`·`Pyramid5`·`Tet4`·`Tet10`·`Hex20`·`Wedge15` 내부 3D 요소 형상이 잘리지 않고 원형 그대로 노출되며 선택 강조·피킹 일관성을 유지합니다. `set_color_mode("part" | "element_family")`·`color_mode()`·`element_family_colors()`로 기존 파트 색상과 다크/라이트 대비가 보정된 7종 솔리드 요소 계열 스칼라 색상을 즉시 전환합니다. [뷰포트](src/caelab_prep/ui/viewport.py), [디자인 토큰](src/caelab_prep/ui/design/tokens.py)
