@@ -6,6 +6,8 @@ from math import ceil, pi
 
 import numpy as np
 
+from caelab_prep.cae_core.errors import PrepError
+
 
 @dataclass(frozen=True)
 class Hole:
@@ -137,9 +139,52 @@ def _side_nodes(panel):
     return ((a, b), (b, c), (d, c), (a, d))
 
 
-def _chart_stations(panels, h, layered_curves=(), fillets=()):
+def _near_spine(panel, fillet, padding):
+    origin, direction, height, _, _ = fillet
+    normal = np.cross(*panel.axes)
+    frame = np.vstack((panel.axes, normal))
+    midpoint = frame @ (origin - panel.origin)
+    tangent = frame @ direction
+    low, high = -height / 2, height / 2
+    for x, dx, end in zip(midpoint, tangent, (*panel.length, 0.0), strict=True):
+        if abs(dx) < 1e-10:
+            if x < -padding or x > end + padding:
+                return False
+        else:
+            a, b = (-padding - x) / dx, (end + padding - x) / dx
+            low = max(low, min(a, b))
+            high = min(high, max(a, b))
+    return low <= high
+
+
+def _chart_stations(panels, h, layered_curves=(), fillets=(), *, owners=None):
     # (panel,axis) and (curve,) each have a local increasing parameter. Track
     # the sign of each correspondence when transmitting cuts to adjacent faces.
+    local_blends = defaultdict(list)
+    for fillet in fillets:
+        near = [panel for panel in panels if _near_spine(panel, fillet, h)]
+        if owners is not None:
+            # Locate the owning solid on the actual chord supports. Adjacency
+            # propagation below may still transmit compulsory interface seeds.
+            origin, _, _, a, b = fillet
+            touching = {
+                owner
+                for panel in near
+                if _near_spine(
+                    panel, fillet, max(np.linalg.norm(a), np.linalg.norm(b)) + 1e-7 * h
+                )
+                for owner in owners[panel.face]
+            }
+            if len(touching) != 1:
+                raise PrepError(
+                    "unsupported_fillet_transition",
+                    "Could not isolate the fillet's source part.",
+                )
+            near = [
+                panel for panel in near if touching.intersection(owners[panel.face])
+            ]
+        for panel in near:
+            local_blends[panel.face].append(fillet)
     graph = defaultdict(list)
     knots = {}
     lengths = {}
@@ -193,9 +238,11 @@ def _chart_stations(panels, h, layered_curves=(), fillets=()):
                 key = (panel.face, axis)
                 if key not in flips:
                     continue
-                for origin, spine, height, a, b in fillets:
+                for origin, spine, height, a, b in local_blends[panel.face]:
                     if abs(panel.axes[axis] @ spine) > 1 - 1e-8:
-                        spacing = min(spacing, 9 * np.linalg.norm(a - b))
+                        # A 3:1 axial strip permits twelve chord lengths.
+                        # Keep two in reserve for the nonuniform end intervals.
+                        spacing = min(spacing, 10 * np.linalg.norm(a - b))
                     # Place a conformal transition row just inside either
                     # tangent plane when its normal follows a chart direction.
                     for ray in (a, b):
@@ -226,6 +273,7 @@ class _ShellNodes:
         self.xyz = {}
         self.lines = {}
         self.quads = {}
+        self.triangles = {}
         self.points = {}
         self.classified = defaultdict(list)
         self.shared = {}
@@ -248,7 +296,7 @@ class _ShellNodes:
             # Grade the final physical traces after the virtual fillet has
             # been restored and before entering any cells in the SDK model.
             xyz = np.asarray([self.xyz[tag] for tag in range(1, len(self.xyz) + 1)])
-            for faces in self.quads.values():
+            for faces in (*self.quads.values(), *self.triangles.values()):
                 check_surface(xyz, np.asarray(faces, dtype=np.intp) - 1)
         # Preserve CAD point carriers, including the trim vertices omitted
         # from a virtual straight edge's seed chain. Gmsh uses these model
@@ -277,11 +325,13 @@ class _ShellNodes:
             sdk.addElementsByType(
                 tag, 1, [], np.asarray(list(zip(ordered, ordered[1:]))).ravel()
             )
+        for tag, cells in self.triangles.items():
+            sdk.addElementsByType(tag, 2, [], np.asarray(cells).ravel())
         for tag, cells in self.quads.items():
             sdk.addElementsByType(tag, 3, [], np.asarray(cells).ravel())
 
 
-def _mesh_panel(gmsh, panel, stations, mesh, h):
+def _mesh_panel(gmsh, panel, stations, mesh, h, *, axial_spacing=0.):
     x, y = (stations[panel.face, d] * panel.length[d] for d in range(2))
     nx, ny = len(x) - 1, len(y) - 1
     xyz = lambda uv: panel.origin + np.asarray(uv) @ panel.axes
@@ -343,6 +393,21 @@ def _mesh_panel(gmsh, panel, stations, mesh, h):
         inner = (
             hole.uv + radial * (hole.radius / np.linalg.norm(radial, axis=1))[:, None]
         )
+        if (
+            axial_spacing
+            > 4 * np.linalg.norm(inner - np.roll(inner, 1, axis=0), axis=1).min()
+        ):
+            # A projection of a rectangular trace clusters angles by slope.
+            # Keep the CAD seam while equalizing circumferential chord lengths
+            # on both ends of the same cylindrical wall.
+            seam = int(np.linalg.norm(outer - hole.seam_square, axis=1).argmin())
+            ray = outer[seam] - hole.uv
+            angle = np.arctan2(ray[1], ray[0]) + 2 * np.pi * (
+                np.arange(len(outer)) - seam
+            ) / len(outer)
+            inner = hole.uv + hole.radius * np.column_stack(
+                (np.cos(angle), np.sin(angle))
+            )
         previous = [grid[ij] for ij in trace]
         layers = max(1, ceil((np.sqrt(2) * hole.half_width - hole.radius) / h))
         for level in range(1, layers + 1):

@@ -9,7 +9,7 @@ from caelab_prep.cae_core.errors import PrepError
 
 from .defeature import bounded_repair, face_normal, face_point
 from .interfaces import imprint_assembly
-from .surface_quad import rectangular_panel
+from .surface_quad import rectangular_panel, straight_curve
 from .virtual_topology import VirtualTopologyGraph
 
 
@@ -34,6 +34,7 @@ class GeometryPlan:
     curved: tuple = ()
     fillets: tuple = ()
     stack: object | None = None
+    source_wires: tuple = ()
 
 
 def _faces(gmsh, volume):
@@ -198,6 +199,36 @@ def _partition_prismatic(gmsh, owners, axis, h, exclude):
     return (new, tuple(sweeps)) if accepted else None
 
 
+def _retained_wires(gmsh, volume, features):
+    """Keep original trim point positions and straight segments across OCC fragmentation."""
+    model = gmsh.model
+    edges = {
+        e
+        for _, f in model.getBoundary([(3, volume)], oriented=False)
+        for _, e in model.getBoundary([(2, f)], oriented=False, combined=False)
+    }
+    for feature in features:
+        if feature.kind == "sliver":
+            edges.difference_update(
+                e
+                for f in feature.faces
+                for _, e in model.getBoundary([(2, f)], oriented=False, combined=False)
+            )
+    points = {}
+    segments = []
+    for edge in sorted(edges):
+        ends = list(map(int, model.getAdjacencies(1, edge)[1]))
+        for v in ends:
+            if v not in points:
+                points[v] = model.getValue(0, v, [])
+        if len(ends) == 2 and straight_curve(model, edge):
+            segments.append([points[v] for v in ends])
+    return (
+        np.asarray(list(points.values())).reshape(-1, 3),
+        np.asarray(segments).reshape(-1, 2, 3),
+    )
+
+
 def prepare_geometry(gmsh, h, mode, solver_target):
     model = gmsh.model
     roots = model.getEntities(3)
@@ -212,8 +243,12 @@ def prepare_geometry(gmsh, h, mode, solver_target):
             model.occ.synchronize()
         return GeometryPlan({}, (), (), True, h, mode, solver_target)
     provenance, audit, exclude, fillets = {}, [], set(), []
+    source_wires = []
     for _, v in roots:
         graph = VirtualTopologyGraph.from_volume(gmsh, v, h)
+        restored = [f.collapse for f in graph.features if f.collapse is not None
+                    and np.linalg.norm(f.collapse[3]) <= .05*h]
+        wires = _retained_wires(gmsh,v,graph.features) if restored else None
         candidate, repaired = bounded_repair(gmsh, v, graph.features, h)
         if candidate == v:
             exclude.update(graph.omitted_from_slicing)
@@ -226,12 +261,9 @@ def prepare_geometry(gmsh, h, mode, solver_target):
                 }
                 for f in graph.features
             )
-        if repaired:
-            fillets.extend(
-                f.collapse
-                for f in graph.features
-                if f.collapse is not None and np.linalg.norm(f.collapse[3]) <= 0.05 * h
-            )
+        if repaired and restored:
+            fillets.extend(restored)
+            source_wires.append(wires)
         provenance[candidate] = v
         audit.extend(repaired)
     assembly = imprint_assembly(gmsh, [(3, v) for v in provenance])
@@ -265,6 +297,7 @@ def prepare_geometry(gmsh, h, mode, solver_target):
             solver_target,
             sweeps,
             fillets=tuple(fillets),
+            source_wires=tuple(source_wires),
         )
     if axis is not None and len(owners) > 1:
         from .section_stack import classify_stack
@@ -288,6 +321,7 @@ def prepare_geometry(gmsh, h, mode, solver_target):
                 solver_target,
                 sweeps,
                 fillets=tuple(fillets),
+                source_wires=tuple(source_wires),
             )
         from .section_stack import classify_stack
 

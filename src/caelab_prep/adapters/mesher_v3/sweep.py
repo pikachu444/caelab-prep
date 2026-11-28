@@ -1,5 +1,6 @@
 """Explicit tensor-product columns between verified translated CAD caps."""
 
+from collections import defaultdict
 from itertools import product
 
 import numpy as np
@@ -158,17 +159,64 @@ def boundary_nodes(mesh, face):
     return set(unique[counts == 1].ravel())
 
 
+def _cap_spacing(zones, curves, stations):
+    neighbors = defaultdict(set)
+    spacing = defaultdict(float)
+    for zone in zones:
+        intervals = [
+            np.diff(stations[(c,)]).max()
+            for c in curves[zone.volume]
+            if (c,) in stations
+        ]
+        if not intervals:
+            raise PrepError(
+                "unmatched_sweep", "A prismatic region has no axial station interval."
+            )
+        length = np.linalg.norm(zone.vector) * max(intervals)
+        for start, end in ((zone.source, zone.target), (zone.target, zone.source)):
+            neighbors[start].add(end)
+            spacing[start] = max(spacing[start], length)
+    # A shared cap cannot select a different azimuth map in its two sweeps.
+    remaining = set(neighbors)
+    while remaining:
+        work = [min(remaining)]
+        group = set()
+        while work:
+            node = work.pop()
+            if node not in group:
+                group.add(node)
+                work.extend(neighbors[node] - group)
+        spacing.update(dict.fromkeys(group, max(spacing[node] for node in group)))
+        remaining -= group
+    return spacing
+
+
 def _mesh_prisms(gmsh, plan):
     panels = [
         p
         for _, s in gmsh.model.getEntities(2)
         if (p := rectangular_panel(gmsh, s, plan.h)) is not None
     ]
-    layered = {c for zone in plan.prisms for c in _through_curves(gmsh, zone)}
-    stations = _chart_stations(panels, plan.h, layered, plan.fillets)
+    curves = {zone.volume: _through_curves(gmsh, zone) for zone in plan.prisms}
+    layered = {c for through in curves.values() for c in through}
+    owners = (
+        {
+            p.face: {
+                plan.owner_by_volume[int(v)]
+                for v in gmsh.model.getAdjacencies(2, p.face)[0]
+            }
+            for p in panels
+        }
+        if plan.fillets
+        else None
+    )
+    stations = _chart_stations(panels, plan.h, layered, plan.fillets, owners=owners)
+    spacing = _cap_spacing(plan.prisms, curves, stations)
     mesh = _ShellNodes()
     for panel in panels:
-        _mesh_panel(gmsh, panel, stations, mesh, plan.h)
+        _mesh_panel(
+            gmsh, panel, stations, mesh, plan.h, axial_spacing=spacing[panel.face]
+        )
     cells = [
         (zone.volume, _zone_cells(gmsh, zone, plan.h, mesh, stations))
         for zone in plan.prisms
@@ -208,6 +256,10 @@ def _mesh_prisms(gmsh, plan):
                     np.linalg.norm(a) + 0.25 * distance + 0.12 * distance**2 / plan.h,
                 )
                 mesh.xyz[ids[k]] = xyz[k] + (new_x - width) * u
+        from .fillet_transition import publish_fillets
+
+        publish_fillets(gmsh, mesh, cells, plan)
+        return
     mesh.publish(gmsh)
     for vol, connectivity in cells:
         gmsh.model.mesh.addElementsByType(vol, 5, [], connectivity.ravel())
