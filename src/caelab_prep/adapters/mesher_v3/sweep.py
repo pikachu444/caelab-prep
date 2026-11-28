@@ -223,7 +223,7 @@ def mesh_zones(gmsh, plan):
     if plan.stack is not None:
         from .section_stack import emit_stack
 
-        emit_stack(gmsh, plan.stack)
+        emit_stack(gmsh, plan.stack, tied=plan.mode == "tied")
         return
     if plan.curved:
         from .curved_sweep import emit

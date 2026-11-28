@@ -352,7 +352,7 @@ def _lift(gmsh, stack, belongs, sections):
     return grid.finish(xy, stack)
 
 
-def emit_stack(gmsh, stack):
+def emit_stack(gmsh, stack, *, tied=False):
     from .planar_sections import mesh_sections
     from .stack_skin import publish_stack
 
@@ -366,4 +366,4 @@ def emit_stack(gmsh, stack):
     finally:
         model.remove()
         model.setCurrent(source)
-    publish_stack(gmsh, xyz, cell_table, stack.h, stack.basis[2])
+    publish_stack(gmsh, xyz, cell_table, stack.h, stack.basis[2], tied=tied)

@@ -105,7 +105,41 @@ def _classify_skin(model, xyz, cell_table, h):
     return by_surface, at_node
 
 
-def publish_stack(gmsh, xyz, cell_table, h, axis):
+def _project_contacts(model, xyz, by_surface, tolerance):
+    """Put shared nodes on their original CAD planes before creating tie traces."""
+    nodes_by_face = {}
+    planes = {}
+    for (face, _width), rows in by_surface.items():
+        if len(model.getAdjacencies(2, face)[0]) < 2 or model.getType(2, face) != "Plane":
+            continue
+        origin = model.getValue(2, face, [0.0, 0.0])
+        normal = model.getNormal(face, [0.0, 0.0])
+        ids = np.unique(rows) - 1
+        if face in nodes_by_face:
+            ids = np.union1d(ids, nodes_by_face[face])
+        nodes_by_face[face] = ids
+        planes[face] = (origin, normal)
+
+    # A node at a line or corner must satisfy every incident contact plane.
+    # Project each group in one solve, preserving its tangential coordinates.
+    incidence = defaultdict(list)
+    for face, ids in nodes_by_face.items():
+        for node in ids:
+            incidence[node].append(face)
+    groups = defaultdict(list)
+    for node, faces in incidence.items():
+        groups[tuple(sorted(faces))].append(node)
+    for faces, ids in groups.items():
+        origins = np.stack([planes[face][0] for face in faces])
+        normals = np.stack([planes[face][1] for face in faces])
+        offsets = np.einsum("nfd,fd->nf", xyz[ids, None] - origins, normals)
+        correction = offsets @ np.linalg.pinv(normals, rcond=np.sqrt(np.finfo(float).eps)).T
+        if np.linalg.norm(correction, axis=1).max() > tolerance:
+            raise PrepError("unmatched_stack_skin", "A tie contact lies outside its CAD plane tolerance.")
+        xyz[ids] -= correction
+
+
+def publish_stack(gmsh, xyz, cell_table, h, axis, *, tied=False):
     model, sdk = gmsh.model, gmsh.model.mesh
     by_surface, at_node = _classify_skin(model, xyz, cell_table, h)
     curved = (rows for (s, width), rows in by_surface.items()
@@ -114,6 +148,8 @@ def publish_stack(gmsh, xyz, cell_table, h, axis):
     if refined is not None:
         xyz, cell_table = refined
         by_surface, at_node = _classify_skin(model, xyz, cell_table, h)
+    if tied:
+        _project_contacts(model, xyz, by_surface, gmsh.option.getNumber("Geometry.Tolerance"))
     for (s, width), rows in by_surface.items():
         # Evaluate the true lifted skin, including inclined faces and both
         # sides of an original part contact, before adding any solid elements.
