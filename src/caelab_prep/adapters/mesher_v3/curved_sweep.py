@@ -13,6 +13,7 @@ import numpy as np
 
 from ...cae_core.errors import PrepError
 from .pipe_skin import publish
+from .quality_audit import check_surface
 
 
 def _divisions(ratio):
@@ -245,7 +246,13 @@ def _flange(angles, port, windows, inner, neck, thickness_layers, h):
         lengths = np.linalg.norm(offsets, axis=1)
         if np.min(lengths) <= bore:
             raise PrepError("unsupported_flange_layout", "Flange hole exceeds its polar sector.")
-        inside = center + bore * offsets / lengths[:, None]
+        # A uniform arc distribution avoids crowding the bore nodes where the
+        # outer sector has long straight sides. Fit the angular phase to the
+        # rim to avoid a preferred start edge in the annular chart.
+        rim_angles = np.unwrap(np.arctan2(offsets[:, 1], offsets[:, 0]))
+        bore_angles = tau * np.arange(len(rim)) / len(rim)
+        bore_angles += np.mean(rim_angles - bore_angles)
+        inside = center + bore * np.column_stack((np.cos(bore_angles), np.sin(bore_angles)))
         steps = max(1, min(_divisions((lengths.max() - bore) / h), int((lengths.min() - bore) / (0.18 * h))))
         prev = rim
         for t in np.linspace(0, 1, steps + 1)[1:]:
@@ -274,6 +281,8 @@ def emit(gmsh, volume, plan, h):
     surface = np.stack(
         (grid[:-1], grid[1:], np.roll(grid[1:], -1, axis=1), np.roll(grid[:-1], -1, axis=1)), axis=-1
     ).reshape(-1, 4)
+    section = (np.linspace(ri, ro, nr + 1)[:, None, None] * unit[None, :, :]).reshape(-1, 2)
+    check_surface(np.column_stack((section, np.zeros(len(section)))), surface)
     points, cells = [], []
 
     def append(xyz):
@@ -338,6 +347,7 @@ def emit(gmsh, volume, plan, h):
         if length <= 0:
             continue
         xy, quad, common = _flange(angles, port, windows[end], ri, ro + port.fillet, nr, h)
+        check_surface(np.column_stack((xy, np.zeros(len(xy)))), quad)
         frame = xy[:, 0, None] * radial + xy[:, 1, None] * bend.normal
         current = np.zeros(len(xy), dtype=int)
         current[common] = ring

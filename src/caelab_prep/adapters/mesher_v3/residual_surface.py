@@ -75,38 +75,43 @@ def _periodic_spline(model):
 
 
 def _trim_size_profiles(model, h):
-    """Size facing trim curves by the physical ligament between separate wires."""
+    """Resolve physical ligaments between nonincident trim curves of each face."""
     samples = {}
     for _,face in model.getEntities(2):
         loops = model.occ.getCurveLoops(face)[1]
-        if len(loops) < 2:
+        if not len(loops):
             continue
-        for ring in loops:
-            for edge in ring:
-                if edge in samples:
-                    continue
-                length = model.occ.getMass(1,int(edge))
-                lo,hi = model.getParametrizationBounds(1,int(edge))
-                count = max(33,ceil(16*length/h)+1)
-                t = np.linspace(lo[0],hi[0],count)
-                xyz = model.getValue(1,int(edge),t).reshape(-1,3)
-                samples[edge] = t,xyz,np.full(len(t),h,dtype=float)
-        for i,ring in enumerate(loops):
-            others = [samples[e][1] for j,loop in enumerate(loops) if j != i for e in loop]
-            starts = np.concatenate([p[:-1] for p in others])
-            vectors = np.concatenate([np.diff(p,axis=0) for p in others])
+        edges = np.unique(np.concatenate(loops))
+        ends = {edge: set(model.getAdjacencies(1,int(edge))[1]) for edge in edges}
+        for edge in edges:
+            if edge in samples:
+                continue
+            length = model.occ.getMass(1,int(edge))
+            lo,hi = model.getParametrizationBounds(1,int(edge))
+            count = max(33,ceil(16*length/h)+1)
+            t = np.linspace(lo[0],hi[0],count)
+            xyz = model.getValue(1,int(edge),t).reshape(-1,3)
+            samples[edge] = t,xyz,np.full(len(t),h,dtype=float)
+        # A periodic face can contain both sides of a thin strip on one
+        # wire separated by seam occurrences. Shared vertices are genuine
+        # corners and do not bound the local clearance.
+        for edge in edges:
+            other = [samples[e][1] for e in edges if e != edge and ends[e].isdisjoint(ends[edge])]
+            if not other:
+                continue
+            starts = np.concatenate([p[:-1] for p in other])
+            vectors = np.concatenate([np.diff(p,axis=0) for p in other])
             squared = (vectors*vectors).sum(1)
             valid = squared > 0
             starts,vectors,squared = starts[valid],vectors[valid],squared[valid]
             if not len(starts):
                 continue
-            for edge in ring:
-                _,points,room = samples[edge]
-                for offset in range(0,len(points),128):
-                    p = points[offset:offset+128,None,:] - starts
-                    ratio = np.clip((p*vectors).sum(2)/squared,0.,1.)
-                    distance = np.linalg.norm(p-ratio[:,:,None]*vectors,axis=2).min(1)
-                    room[offset:offset+len(p)] = np.minimum(room[offset:offset+len(p)],.8*distance)
+            _,points,room = samples[edge]
+            for offset in range(0,len(points),128):
+                p = points[offset:offset+128,None,:] - starts
+                ratio = np.clip((p*vectors).sum(2)/squared,0.,1.)
+                distance = np.linalg.norm(p-ratio[:,:,None]*vectors,axis=2).min(1)
+                room[offset:offset+len(p)] = np.minimum(room[offset:offset+len(p)],.8*distance)
     # Small shared trims on one skin also prescribe nodes on the adjoining
     # skin. Carry their length scale to its opposing trim before meshing
     # either chart, including curves on a different wire of the solid.

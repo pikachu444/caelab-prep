@@ -3,6 +3,7 @@
 import numpy as np
 
 from ...cae_core.errors import PrepError
+from .quality_audit import check_surface
 
 
 def _children(model, dim, entity):
@@ -18,6 +19,7 @@ def publish(gmsh, volume, points, hexes, h):
     if np.any(counts > 2):
         raise PrepError("invalid_candidate", "Multiple pipe cells own one facet.")
     boundary = faces[first[counts == 1]]
+    check_surface(points, boundary)
     nodes, inverse = np.unique(boundary, return_inverse=True)
     inverse = inverse.reshape(boundary.shape)
     tolerance = max(h * 1e-7, np.finfo(float).eps * max(1.0, np.abs(points).max()) * 256)
