@@ -366,4 +366,4 @@ def emit_stack(gmsh, stack):
     finally:
         model.remove()
         model.setCurrent(source)
-    publish_stack(gmsh, xyz, cell_table, stack.h)
+    publish_stack(gmsh, xyz, cell_table, stack.h, stack.basis[2])

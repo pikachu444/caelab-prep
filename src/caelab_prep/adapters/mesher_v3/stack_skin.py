@@ -6,7 +6,8 @@ import numpy as np
 
 from caelab_prep.cae_core.errors import PrepError
 
-from .quality_audit import _FACE_CYCLES, _single_faces
+from .axial_transition import refine_axial_rings
+from .quality_audit import _FACE_CYCLES, _single_faces, check_surface
 
 
 def _volume_skin(cell_table, volume):
@@ -77,8 +78,7 @@ def _support(model, xyz, rows, surfaces, h):
     return selected
 
 
-def publish_stack(gmsh, xyz, cell_table, h):
-    model, sdk = gmsh.model, gmsh.model.mesh
+def _classify_skin(model, xyz, cell_table, h):
     # Singletons are computed per solid, so physical contacts remain
     # classified on their original two-sided CAD face.
     by_surface = {}
@@ -102,7 +102,22 @@ def publish_stack(gmsh, xyz, cell_table, h):
                         )
                 else:
                     by_surface[key] = cells
+    return by_surface, at_node
+
+
+def publish_stack(gmsh, xyz, cell_table, h, axis):
+    model, sdk = gmsh.model, gmsh.model.mesh
+    by_surface, at_node = _classify_skin(model, xyz, cell_table, h)
+    curved = (rows for (s, width), rows in by_surface.items()
+              if width == 4 and model.getType(2, s) == "Cylinder")
+    refined = refine_axial_rings(xyz, cell_table, curved, axis)
+    if refined is not None:
+        xyz, cell_table = refined
+        by_surface, at_node = _classify_skin(model, xyz, cell_table, h)
     for (s, width), rows in by_surface.items():
+        # Evaluate the true lifted skin, including inclined faces and both
+        # sides of an original part contact, before adding any solid elements.
+        check_surface(xyz, rows - 1)
         at_node[rows.ravel() - 1] = [2, s]
     curves = defaultdict(set)
     eps = 1e-7 * h
