@@ -3,7 +3,7 @@
 import numpy as np
 
 from caelab_prep.cae_core.errors import PrepError
-from .quality_audit import check_surface, point_indices, point_table, quality_error
+from .quality_audit import _corner_frames, check_surface, point_indices, point_table, quality_error
 from .tet_fill import fill_plc
 from .tie_interface import TieSkin, planarize
 
@@ -234,19 +234,118 @@ def _transport_tangent(outer, inner, faces, projector):
     return outer + offset
 
 
-def _clearance(xyz, faces, local_h):
+def _opposed_chords(xyz, triangles):
     from . import kernel_bridge
 
-    triangles = _triangulate(xyz, faces)
     points = xyz[triangles]
     inward = np.cross(points[:,2]-points[:,0], points[:,1]-points[:,0])
+    length = np.linalg.norm(inward, axis=1)
+    if np.any(length == 0):
+        raise quality_error("Collapsed facet on inward wall front")
+    inward /= length[:,None]
     distance = kernel_bridge.bvh_chords(xyz, triangles, points.mean(1), inward,
                                         2 * np.linalg.norm(xyz.max(0)-xyz.min(0)),
                                         min_distance=np.finfo(float).eps * max(1., np.abs(xyz).max()) * 32)
+    return points, inward, distance
+
+
+def _clearance(xyz, faces, local_h):
+    triangles = _triangulate(xyz, faces)
+    _, _, distance = _opposed_chords(xyz, triangles)
     if not np.isfinite(distance).all() or np.any(distance < .65 * local_h[triangles].min(1)):
         raise quality_error("Insufficient clearance across residual cavity",
                             minimum=float(distance.min()))
     return triangles
+
+
+_WEDGE_CORNERS = tuple(_corner_frames(np.array([
+    [0.,0.,-1.], [1.,0.,-1.], [0.,1.,-1.], [0.,0.,1.], [1.,0.,1.], [0.,1.,1.],
+])))
+
+
+def _failed_wall_columns(outer, inner):
+    """Check inner angles and both actual three-dimensional wedge stations."""
+    edges = np.roll(inner, -1, axis=1) - inner
+    lengths = np.linalg.norm(edges, axis=2)
+    unit = edges / lengths[:,:,None]
+    angles = (-unit * np.roll(unit,1,axis=1)).sum(2)
+    bad = ((angles.max(1) > np.cos(np.deg2rad(25.))) |
+           (lengths.max(1) > 4*lengths.min(1)))
+    middle = .5*(outer + inner)
+    for low, high in ((inner,middle),(middle,outer)):
+        wedge = np.concatenate((low,high), axis=1)
+        for corner, neighbors in _WEDGE_CORNERS:
+            directions = wedge[:,neighbors] - wedge[:,corner,None,:]
+            directions /= np.linalg.norm(directions, axis=2)[:,:,None]
+            det = np.linalg.det(directions)
+            bad |= ~np.isfinite(det) | (det < .20)
+    return bad
+
+
+def _opposing_vertices(points, faces, inward, distance, failed, tolerance):
+    """Locate the facet hit by each failed *finite* native BVH clearance ray."""
+    vertices = set()
+    lower = points.min(1) - tolerance
+    upper = points.max(1) + tolerance
+    for hit in points[failed].mean(1) + inward[failed]*distance[failed,None]:
+        candidates = np.flatnonzero(((lower <= hit) & (hit <= upper)).all(1))
+        for facet in candidates:
+            relative = hit - points[facet]
+            if abs(relative[0] @ inward[facet]) > tolerance:
+                continue
+            edges = np.roll(points[facet], -1, axis=0) - points[facet]
+            side = np.cross(edges, relative) @ -inward[facet]
+            if np.all(side >= -tolerance*np.linalg.norm(edges,axis=1)):
+                vertices.update(faces[facet])
+    return vertices
+
+
+def _limit_triangular_front(outer, proposed, faces, local_h):
+    """Backtrack connected wall columns using their real opposed-surface chords."""
+    from . import kernel_bridge
+
+    displacement = proposed - outer
+    length = np.linalg.norm(displacement, axis=1)
+    if np.any(length == 0):
+        raise quality_error("Vanishing requested wall column")
+    diameter = np.linalg.norm(np.ptp(outer, axis=0))
+    epsilon = 32*np.finfo(float).eps*max(1., np.abs(outer).max())
+    chords = kernel_bridge.bvh_chords(outer, faces, outer, displacement, 2*diameter, min_distance=epsilon)
+    if not np.isfinite(chords).all():
+        raise quality_error("Transported wall direction has no opposed material intersection")
+    ray_limit = .32 * chords / length
+    scale = np.ones(len(outer))
+    outer_faces = outer[faces]
+    normals = np.cross(outer_faces[:,1]-outer_faces[:,0],outer_faces[:,2]-outer_faces[:,0])
+    normals /= np.linalg.norm(normals,axis=1)[:,None]
+    src, dst = faces.ravel(), np.roll(faces,-1,axis=1).ravel()
+    for _ in range(32):
+        inner = outer + np.minimum(scale,ray_limit)[:,None]*displacement
+        points, inward, distance = _opposed_chords(inner,faces)
+        # Finite backtracking must leave resolvable positive normal thickness
+        # for both layers. They equally share the combined normal displacement.
+        normal_depth = ((outer_faces-points)*normals[:,None,:]).sum(2)
+        if np.any(normal_depth < local_h[faces]/8):
+            raise quality_error("Backtracking exhausted local wall thickness",
+                                minimum_layer_ratio=float((normal_depth/local_h[faces]).min()/2))
+        short = distance < .65*local_h[faces].min(1)
+        bad = _failed_wall_columns(outer_faces,points) | short | ~np.isfinite(distance)
+        if not np.any(bad):
+            check_surface(.5*(outer+inner),faces)
+            return inner
+        nodes = set(faces[bad].ravel())
+        nodes.update(_opposing_vertices(points,faces,inward,distance,short,1e-10*diameter))
+        scale[list(nodes)] *= .85
+        # Propagate a local step cut to its one-ring until adjacent columns'
+        # fractions of their original requested heights differ by at most 1/5.
+        for _ in range(6):
+            bounded = scale.copy()
+            np.minimum.at(bounded,src,scale[dst]+.2)
+            np.minimum.at(bounded,dst,scale[src]+.2)
+            if np.array_equal(bounded,scale):
+                break
+            scale = bounded
+    raise quality_error("No collision-free two-layer front satisfied the surface and wedge gates")
 
 
 def _append_nodes(mesh, volume, xyz):
@@ -280,6 +379,8 @@ def fill_residual(gmsh, volume, size, mode, solver_target):
     thickness = np.linalg.norm(inner - outer, axis=1)
     if tied:
         inner = planarize(inner, faces, .3 * thickness)
+    else:
+        inner = _limit_triangular_front(outer, inner, faces, local_h)
     check_surface(inner, faces)
     facets = _clearance(inner, faces, local_h)
     check_surface(inner, facets)
