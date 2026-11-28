@@ -134,6 +134,87 @@ def detach_sweep_contact(gmsh, zones):
     return detach_part_contacts(gmsh, {v: int(v == terminal) for v in adjacency})
 
 
+def _junction_roles(surfaces):
+    """Orient complete CAD faces so each independent secondary node has one primary."""
+    from collections import defaultdict
+    from caelab_prep.cae_core.errors import PrepError
+
+    incident = defaultdict(list)
+    neighbors = defaultdict(set)
+    required = defaultdict(set)
+    for face, (owners, rows) in surfaces.items():
+        for node in np.unique(np.concatenate(rows)):
+            incident[int(node)].append(face)
+
+    for node, faces in incident.items():
+        by_pair = defaultdict(list)
+        for face in faces:
+            by_pair[surfaces[face][0]].append(face)
+        # Different CAD patches of a pair that share a node must agree on
+        # the roles of those two copies, even at a fold between the patches.
+        for patches in by_pair.values():
+            neighbors[patches[0]].update(patches[1:])
+            for patch in patches[1:]:
+                neighbors[patch].add(patches[0])
+        if len(by_pair) < 2:
+            continue
+        # The coincidence of isolated edges or points alone cannot introduce
+        # a new bond. Connect only owners joined by an actual contact face.
+        pending = set(by_pair)
+        while pending:
+            first = pending.pop()
+            component = {first}
+            owners = set(first)
+            while joined := {pair for pair in pending if owners.intersection(pair)}:
+                pending.difference_update(joined)
+                component.update(joined)
+                owners.update(owner for pair in joined for owner in pair)
+            if len(component) == 1:
+                continue
+            # A secondary copy can have only one kinematic equation. With
+            # independent nodes and no chains, a connected group must have
+            # exactly one primary copy on all of its physical contact pairs.
+            centers = set.intersection(*(set(pair) for pair in component))
+            if len(centers) != 1:
+                raise PrepError(
+                    "unsupported_tie_junction",
+                    "Coincident material nodes require a chained or redundant native tie",
+                    {
+                        "node": node,
+                        "owners": sorted(owners),
+                        "interfaces": sorted(component),
+                    },
+                )
+            primary = centers.pop()
+            for pair in component:
+                for face in by_pair[pair]:
+                    required[face].add(primary)
+
+    roles = {}
+    pending = set(surfaces)
+    while pending:
+        face = min(pending)
+        connected = {face}
+        search = [face]
+        while search:
+            more = neighbors[search.pop()] - connected
+            connected.update(more)
+            search.extend(more)
+        pending.difference_update(connected)
+        choices = {owner for patch in connected for owner in required[patch]}
+        if len(choices) > 1:
+            raise PrepError(
+                "unsupported_tie_junction",
+                "Connected contact faces require conflicting native primary nodes",
+                {"faces": sorted(connected), "owners": sorted(choices)},
+            )
+        a, b = surfaces[face][0]
+        primary = next(iter(choices), a)
+        for patch in connected:
+            roles[patch] = (a, b) if primary == a else (b, a)
+    return roles
+
+
 def detach_part_contacts(gmsh, owner_by_volume):
     """Turn CAD-imprinted shared part faces into independent matched traces.
 
@@ -148,9 +229,24 @@ def detach_part_contacts(gmsh, owner_by_volume):
     model = gmsh.model
     mesh = model.mesh
     tags, xyz = point_table(gmsh)
-    contacts = defaultdict(list)
-    at_node = defaultdict(set)
+    surfaces = {}
     representative = {}
+    at_node = defaultdict(set)
+    # All actual solid nodes participate in ownership, including midsides and
+    # parts that touch a face-contact junction only at an edge or a point.
+    first_owner = np.full(len(tags), -1, dtype=np.int64)
+    for volume, owner in owner_by_volume.items():
+        representative.setdefault(owner, volume)
+        tables = mesh.getElements(3, volume)[2]
+        if not len(tables):
+            continue
+        occupied = np.unique(np.concatenate(tables))
+        indices = point_indices(tags, occupied)
+        seen = first_owner[indices]
+        common = (seen != -1) & (seen != owner)
+        for node, other in zip(occupied[common],seen[common],strict=True):
+            at_node[int(node)].update((int(other),owner))
+        first_owner[indices[seen == -1]] = owner
     for _, surface in model.getEntities(2):
         adjacent = model.getAdjacencies(2, surface)[0]
         owners = sorted({owner_by_volume[v] for v in adjacent if v in owner_by_volume})
@@ -158,9 +254,8 @@ def detach_part_contacts(gmsh, owner_by_volume):
             continue
         if len(owners) > 2:
             raise quality_error("Three materials share a complete interface face", surface=surface)
-        master, slave = owners
-        for volume in adjacent:
-            representative.setdefault(owner_by_volume[volume], int(volume))
+        contact_rows = []
+        owner_set = set(owners)
         types, _, node_tables = mesh.getElements(2, surface)
         if not len(types) or any(kind not in (3, 16) for kind in types):
             raise quality_error("Tied material contact requires a complete quad trace", surface=surface)
@@ -174,11 +269,14 @@ def detach_part_contacts(gmsh, owner_by_volume):
                     raise quality_error("Degenerate tied material contact", surface=surface)
                 if np.max(np.abs((points-points[0]) @ normal)) > 1e-12 * length * np.linalg.norm(normal):
                     raise quality_error("Material interface is curved or warped", surface=surface)
-                contacts[master, slave].append(row)
-                for n in row:
-                    at_node[int(n)].update(owners)
-    if not contacts:
-        return ()
+                contact_rows.append(row)
+                if any(not owner_set.issubset(at_node.get(int(n), ())) for n in row):
+                    raise quality_error("Imprinted contact nodes are missing from adjacent solid elements")
+        surfaces[surface] = tuple(owners),contact_rows
+    roles = _junction_roles(surfaces)
+    contacts = defaultdict(list)
+    for surface, (_, rows) in surfaces.items():
+        contacts[roles[surface]].extend(rows)
     copies = defaultdict(dict)
     next_node = mesh.getMaxNodeTag() + 1
     for node, owners in sorted(at_node.items()):
@@ -224,9 +322,9 @@ def detach_part_contacts(gmsh, owner_by_volume):
     assigned = set()
     for pair, rows in sorted(contacts.items()):
         slave = pair[1]
-        members = {copies[slave].get(int(n), int(n)) for row in rows for n in row} - assigned
-        if not members:
-            raise quality_error("Material contact has no independent secondary nodes")
+        members = {copies[slave].get(int(n), int(n)) for row in rows for n in row}
+        if not members or not members.isdisjoint(assigned):
+            raise quality_error("Material contact has missing or redundant secondary assignments")
         ties.append(TieSurface(tuple(sorted(members)), tuple(sorted(master_sides[pair]))))
         assigned.update(members)
     return tuple(ties)
