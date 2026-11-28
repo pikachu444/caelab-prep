@@ -242,6 +242,14 @@ class _ShellNodes:
 
     def publish(self, gmsh):
         sdk = gmsh.model.mesh
+        if gmsh.model.getDimension() == 3:
+            from .quality_audit import check_surface
+
+            # Grade the final physical traces after the virtual fillet has
+            # been restored and before entering any cells in the SDK model.
+            xyz = np.asarray([self.xyz[tag] for tag in range(1, len(self.xyz) + 1)])
+            for faces in self.quads.values():
+                check_surface(xyz, np.asarray(faces, dtype=np.intp) - 1)
         # Preserve CAD point carriers, including the trim vertices omitted
         # from a virtual straight edge's seed chain. Gmsh uses these model
         # vertices when it parameterizes quadratic curve interpolation.
