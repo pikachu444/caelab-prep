@@ -2734,8 +2734,107 @@ def _response_errors(a, reference):
             **{name: relative(a.reactions[name], v) for name, v in reference.reactions.items()}}
 
 
-def _tet_reference_mesh(case, step, h, transformed):
+def _tet_reference_mesh(case, step, h, transformed, *, chord_limit=None):
     import gmsh
+
+    def bisect_long_chords(limit):
+        """Split complete edge stars. Each original CAD entity keeps its mesh classification."""
+        model = gmsh.model
+        sdk = model.mesh
+        edges = {2: ((0, 1),), 3: _TRI_EDGES, 4: _TET_EDGES}
+        kinds = (15, 1, 2, 4)
+        tetra_tags, _ = sdk.getElementsByType(4)
+        if len(tetra_tags) and np.max(sdk.getElementQualities(tetra_tags, "maxEdge")) <= limit*(1-1e-8):
+            return
+        tags, xyz, _ = sdk.getNodes(returnParametricCoord=False)
+        order = np.argsort(tags)
+        tags = tags[order]
+        xyz = xyz.reshape(-1, 3)[order]
+        classification = np.empty((len(tags), 2), dtype=np.int32)
+        cells = {width: [] for width in range(1, 5)}
+        owners = {width: [] for width in cells}
+        for dim, tag in model.getEntities():
+            node_ids, _, _ = sdk.getNodes(dim, tag, returnParametricCoord=False)
+            classification[np.searchsorted(tags, node_ids)] = (dim, tag)
+            types, _, tables = sdk.getElements(dim, tag)
+            for kind, table in zip(types, tables, strict=True):
+                assert kind == kinds[dim]
+                width = dim + 1
+                rows = np.searchsorted(tags, table.reshape(-1, width))
+                cells[width].append(rows)
+                owners[width].append(np.full(len(rows), tag, dtype=np.int32))
+        cells = {width: np.concatenate(rows) for width, rows in cells.items()}
+        owners = {width: np.concatenate(tags_) for width, tags_ in owners.items()}
+
+        def edge_keys(rows, pairs, stride):
+            return np.column_stack([
+                np.minimum(rows[:, a], rows[:, b]) * stride + np.maximum(rows[:, a], rows[:, b])
+                for a, b in pairs
+            ])
+
+        changed = False
+        for _ in range(100):
+            stride = len(xyz)
+            tetra_edges = edge_keys(cells[4], edges[4], stride)
+            unique, index = np.unique(tetra_edges, return_inverse=True)
+            index = index.reshape(tetra_edges.shape)
+            a, b = np.divmod(unique, stride)
+            lengths = np.linalg.norm(xyz[a] - xyz[b], axis=1)
+            selected = lengths > limit * (1 - 1e-8)
+            if not selected.any():
+                break
+            # Simultaneously split edges which are the longest in *every* incident
+            # tet. Breaking ties by canonical edge ID gives disjoint, conforming stars.
+            rank = np.empty(len(unique), dtype=np.intp)
+            rank[np.lexsort((unique, lengths))] = np.arange(len(unique))
+            longest = np.argmax(rank[index], axis=1)
+            for slot in range(6):
+                selected[index[longest != slot, slot]] = False
+            keys = unique[selected]
+            assert len(keys)
+            midpoints = (xyz[a[selected]] + xyz[b[selected]]) / 2
+            new_class = np.empty((len(keys), 2), dtype=np.int32)
+            # Lower-dimensional incident elements give a shared midpoint its
+            # most restrictive CAD owner, including all internal imprinted seats.
+            for width in (4, 3, 2):
+                rows = cells[width]
+                local = tetra_edges if width == 4 else edge_keys(rows, edges[width], stride)
+                match = np.searchsorted(keys, local).clip(max=len(keys)-1)
+                parents, slots = np.where(keys[match] == local)
+                if not len(parents):
+                    continue
+                assert len(np.unique(parents)) == len(parents)
+                mids = match[parents, slots]
+                left, right = np.asarray(edges[width])[slots].T
+                children = rows[parents].copy()
+                parent_owners = owners[width][parents]
+                new_class[mids, 0] = width - 1
+                new_class[mids, 1] = parent_owners
+                rows[parents, right] = stride + mids
+                children[np.arange(len(parents)), left] = stride + mids
+                cells[width] = np.vstack((rows, children))
+                owners[width] = np.r_[owners[width], parent_owners]
+            for dim, tag in np.unique(new_class, axis=0):
+                if dim in (1, 2) and model.getType(dim, tag) not in ("Line", "Plane"):
+                    positions = np.flatnonzero((new_class == [dim, tag]).all(axis=1))
+                    projected, _ = model.getClosestPoint(dim, tag, midpoints[positions].ravel())
+                    midpoints[positions] = projected.reshape(-1, 3)
+            xyz = np.vstack((xyz, midpoints))
+            classification = np.vstack((classification, new_class))
+            changed = True
+        else:
+            raise AssertionError("Reference mesh could not resolve its longest CAD edge")
+        if changed:
+            sdk.clear()
+            for dim, tag in model.getEntities():
+                node_ids = np.flatnonzero((classification == [dim, tag]).all(axis=1))
+                if len(node_ids):
+                    coordinates = xyz[node_ids].ravel()
+                    parameters = model.getParametrization(dim, tag, coordinates) if dim in (1, 2) else []
+                    sdk.addNodes(dim, tag, node_ids+1, coordinates, parameters)
+                rows = cells[dim+1][owners[dim+1] == tag]
+                if len(rows):
+                    sdk.addElementsByType(tag, kinds[dim], [], (rows+1).ravel())
 
     # No V3 import: unmodified CAD and a separately generated, all-quadratic mesh.
     assert not gmsh.isInitialized()
@@ -2777,6 +2876,8 @@ def _tet_reference_mesh(case, step, h, transformed):
             gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 32)
             gmsh.option.setNumber("Mesh.MeshSizeMin", min(h, .75))
         gmsh.model.mesh.generate(3)
+        if chord_limit is not None:
+            bisect_long_chords(chord_limit)
         gmsh.model.mesh.setOrder(2)
         gmsh.model.mesh.optimize("HighOrder")
         types, tags, connectivity = gmsh.model.mesh.getElements(3)
@@ -3006,7 +3107,7 @@ def _reference_solution(case, step, h, directory, transformed):
     first_size = cap
     sizing = []
     for _ in range(5):
-        mesh = _tet_reference_mesh(case, step, first_size, transformed)
+        mesh = _tet_reference_mesh(case, step, first_size, transformed, chord_limit=first_size)
         lengths = _tet_edge_lengths(mesh)
         sizing.append({"nominal_h_mm": first_size, "max_corner_chord_mm": lengths[-1]})
         if lengths[-1] <= cap:
@@ -3020,7 +3121,7 @@ def _reference_solution(case, step, h, directory, transformed):
         folder = stage / f"grid-{level}"
         folder.mkdir()
         if level:
-            mesh = _tet_reference_mesh(case, step, size, transformed)
+            mesh = _tet_reference_mesh(case, step, size, transformed, chord_limit=first_size)
             lengths = _tet_edge_lengths(mesh)
         assert lengths[-1] <= cap, f"reference grid exceeds maximum physical chord {cap} mm: {lengths}"
         analysis = _analysis(case, mesh, transformed)

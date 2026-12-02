@@ -35,7 +35,65 @@ def _inside_trim(model, surface, uv):
     return out
 
 
-def _support(model, xyz, rows, surfaces, h):
+def _plane_trims(model, surface, normal, tolerance):
+    """Recover exact straight segments and complete circular trims from this face."""
+    axes = np.flatnonzero(np.arange(3) != np.argmax(abs(normal)))
+    segments, circles = [], []
+    for loop in model.occ.getCurveLoops(surface)[1]:
+        for raw in loop:
+            curve = int(raw)
+            kind = model.getType(1, curve)
+            if kind not in ("Line", "Circle"):
+                return None
+            if kind == "Line":
+                ends = model.getBoundary([(1, curve)], oriented=False)
+                if len(ends) != 2:
+                    return None
+                a, b = (model.getValue(0, node, []) for _, node in ends)
+                segments.append((a[axes], b[axes]))
+            elif len(loop) == 1:
+                lo, hi = model.getParametrizationBounds(1, curve)
+                a, b = model.getValue(1, curve, [lo[0], hi[0]]).reshape(2, 3)
+                if np.linalg.norm(a - b) > tolerance:
+                    return None
+                center = np.asarray(model.occ.getCenterOfMass(1, curve))
+                circles.append((center, np.linalg.norm(a - center)))
+            else:
+                return None
+    return axes, segments, circles
+
+
+def _plane_contains(model, face, points, trims, tolerance):
+    # Parity classifies holes and outer wires regardless of their orientation.
+    # The projection drops the largest normal component, so no nonzero line
+    # segment in the plane collapses. Defer boundary points to the CAD kernel.
+    axes, segments, circles = trims
+    xy = points[:, axes]
+    inside = np.zeros(len(points), dtype=bool)
+    near = np.zeros(len(points), dtype=bool)
+    for a, b in segments:
+        d = b - a
+        q = xy - a
+        cross = q[:, 0] * d[1] - q[:, 1] * d[0]
+        if d[1] != 0:
+            crosses = (xy[:, 1] > a[1]) != (xy[:, 1] > b[1])
+            inside ^= crosses & ((cross < 0) if d[1] > 0 else (cross > 0))
+        along = q @ d
+        margin = tolerance * np.linalg.norm(d)
+        near |= (abs(cross) <= margin) & (along >= -margin) & (along <= d @ d + margin)
+        near |= ((abs(xy[:, 1] - a[1]) <= tolerance) |
+                 (abs(xy[:, 1] - b[1]) <= tolerance))
+    for center, radius in circles:
+        distances = np.linalg.norm(points - center, axis=1)
+        inside ^= distances < radius
+        near |= abs(distances - radius) <= tolerance
+    if np.any(near):
+        uv = model.getParametrization(2, face, points[near].ravel()).reshape(-1, 2)
+        inside[near] = _inside_trim(model, face, uv)
+    return inside
+
+
+def _support(model, xyz, rows, surfaces, h, trim_cache):
     selected = np.zeros(len(rows), dtype=np.int32)
     eps = 1e-7 * h
     p = xyz[rows - 1]
@@ -55,9 +113,14 @@ def _support(model, xyz, rows, surfaces, h):
             ids = ids[near]
             if not len(ids):
                 continue
-            uv = model.getParametrization(
-                2, surface, p[ids].mean(axis=1).ravel()
-            ).reshape(-1, 2)
+            centers = p[ids].mean(axis=1)
+            if surface not in trim_cache:
+                trim_cache[surface] = _plane_trims(model, surface, normal, eps)
+            if trim_cache[surface] is not None:
+                interior = _plane_contains(model, surface, centers, trim_cache[surface], eps)
+                selected[ids[interior]] = surface
+                continue
+            uv = model.getParametrization(2, surface, centers.ravel()).reshape(-1, 2)
         else:
             nodes, idx = np.unique(rows[ids], return_inverse=True)
             vertices = xyz[nodes - 1]
@@ -78,31 +141,76 @@ def _support(model, xyz, rows, surfaces, h):
     return selected
 
 
-def _classify_skin(model, xyz, cell_table, h):
+def _contact_nodes(xyz, first, second, footprint, axis, tolerance):
+    """Pair only nodes on the same original CAD face and projected column."""
+    def ordered(rows):
+        nodes = np.unique(rows)
+        order = np.lexsort((xyz[nodes - 1] @ axis, footprint[nodes - 1]))
+        return nodes[order]
+
+    a, b = ordered(first), ordered(second)
+    if (len(a) != len(b) or not np.array_equal(footprint[a - 1], footprint[b - 1])
+            or np.linalg.norm(xyz[a - 1] - xyz[b - 1], axis=1).max() > tolerance):
+        raise PrepError("unmatched_stack_skin", "CAD contact columns have different station schedules.")
+    # Each side must use the same cycles, including the opposite winding.
+    order = np.argsort(b)
+    mapped = a[order][np.searchsorted(b[order], second)]
+    if len(_single_faces(np.vstack((first, mapped)))):
+        raise PrepError("unmatched_stack_skin", "Opposing contact footprints disagree.")
+    return a, b
+
+
+def _classify_skin(model, xyz, cell_table, h, *, footprint=None, axis=None, tolerance=0.):
     # Singletons are computed per solid, so physical contacts remain
     # classified on their original two-sided CAD face.
     by_surface = {}
+    known_owners = {}
+    seen = defaultdict(set)
+    pairs = []
+    trim_cache = {}
     at_node = np.zeros((len(xyz), 2), dtype=np.int32)
     for vol in sorted({v for v, k in cell_table}):
         surfaces = [s for _, s in model.getBoundary([(3, vol)], oriented=False)]
+        for face in surfaces:
+            known_owners.setdefault(face, set()).add(vol)
         for (v, k), c in cell_table.items():
             if v == vol:
                 at_node[c.ravel() - 1] = [3, vol]
         for width, rows in _volume_skin(cell_table, vol).items():
-            selected = _support(model, xyz, rows, surfaces, h)
+            selected = _support(model, xyz, rows, surfaces, h, trim_cache)
             for face in np.unique(selected):
                 cells = rows[selected == face]
                 key = (int(face), width)
+                seen[key].add(vol)
                 if key in by_surface:
-                    expected = {tuple(sorted(c)) for c in by_surface[key]}
-                    if expected != {tuple(sorted(c)) for c in cells}:
+                    if footprint is not None:
+                        pairs.append(_contact_nodes(xyz, by_surface[key], cells, footprint, axis, tolerance))
+                    elif len(_single_faces(np.vstack((by_surface[key], cells)))):
                         raise PrepError(
                             "unmatched_stack_skin",
                             "Opposing contact footprints disagree.",
                         )
                 else:
                     by_surface[key] = cells
-    return by_surface, at_node
+    if ({face for face, _ in by_surface} != known_owners.keys()
+            or any(owners != known_owners[face] for (face, _), owners in seen.items())):
+        raise PrepError("unmatched_stack_skin", "A CAD face is missing its owning volume trace.")
+    if pairs:
+        # Multiple contacts can meet on a curve or vertex. Build the
+        # equivalence classes of precisely the pairs established above.
+        ids = np.arange(len(xyz) + 1)
+        a, b = (np.concatenate(column) for column in zip(*pairs))
+        while not np.array_equal(ids[a], ids[b]):
+            left, right = ids[a], ids[b]
+            np.minimum.at(ids, np.maximum(left, right), np.minimum(left, right))
+            while np.any(ids != ids[ids]):
+                ids = ids[ids]
+        keep = np.flatnonzero(ids[1:] == np.arange(1, len(ids))) + 1
+        mapping = np.searchsorted(keep, ids) + 1
+        xyz, at_node = xyz[keep-1], at_node[keep-1]
+        cell_table = {key: mapping[rows] for key, rows in cell_table.items()}
+        by_surface = {key: mapping[rows] for key, rows in by_surface.items()}
+    return xyz, cell_table, by_surface, at_node
 
 
 def _project_contacts(model, xyz, by_surface, tolerance):
@@ -139,15 +247,17 @@ def _project_contacts(model, xyz, by_surface, tolerance):
         xyz[ids] -= correction
 
 
-def publish_stack(gmsh, xyz, cell_table, h, axis, *, tied=False):
+def publish_stack(gmsh, xyz, cell_table, h, axis, footprint, *, tied=False):
     model, sdk = gmsh.model, gmsh.model.mesh
-    by_surface, at_node = _classify_skin(model, xyz, cell_table, h)
+    xyz, cell_table, by_surface, at_node = _classify_skin(
+        model, xyz, cell_table, h, footprint=footprint, axis=axis,
+        tolerance=gmsh.option.getNumber("Geometry.Tolerance"))
     curved = (rows for (s, width), rows in by_surface.items()
               if width == 4 and model.getType(2, s) == "Cylinder")
     refined = refine_axial_rings(xyz, cell_table, curved, axis)
     if refined is not None:
         xyz, cell_table = refined
-        by_surface, at_node = _classify_skin(model, xyz, cell_table, h)
+        xyz, cell_table, by_surface, at_node = _classify_skin(model, xyz, cell_table, h)
     if tied:
         _project_contacts(model, xyz, by_surface, gmsh.option.getNumber("Geometry.Tolerance"))
     for (s, width), rows in by_surface.items():

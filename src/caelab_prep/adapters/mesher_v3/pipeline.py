@@ -112,7 +112,7 @@ def generate(step_path, output_dir, target_size, order, mode, solver_target, all
             if model.getDimension() == 2 and solver_target == "opencourant" and order != 1:
                 raise PrepError("solver_element_unsupported", "OpenCourant shell export requires linear elements")
             cad_volume = sum(model.occ.getMass(3, tag) for _, tag in model.getEntities(3))
-            plan = prepare_geometry(gmsh, target_size, mode, solver_target)
+            plan = prepare_geometry(gmsh, target_size, mode, solver_target, step=step)
             if plan.residual_volumes and mode == "conformal" and solver_target == "opencourant":
                 raise PrepError("solver_element_unsupported", "A residual OpenCourant volume requires tied mode")
             if plan.residual_volumes and not (plan.prisms or plan.curved):
@@ -126,7 +126,7 @@ def generate(step_path, output_dir, target_size, order, mode, solver_target, all
                     skins.append(skin)
             parts = _physical_parts(gmsh, plan)
             if order == 2:
-                if plan.curved:
+                if plan.curved or plan.ported:
                     from .pipe_skin import elevate as elevate_curved
                     elevate_curved(gmsh)
                 else:

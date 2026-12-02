@@ -8,7 +8,16 @@ import numpy as np
 from ...cae_core.errors import PrepError
 from .interfaces import SeedConstraints
 from .kernel_bridge import quad_smooth
-from .quality_audit import check_surface
+from .offset_sections import emit_offsets, plan_offsets
+from .quality_audit import check_surface, point_indices, point_table
+
+
+class MeshedSections(dict):
+    """Per-face Quad4 connectivity and section faces incident to paired walls."""
+
+    def __init__(self, wall_faces):
+        super().__init__()
+        self.wall_faces = frozenset(wall_faces)
 
 
 def _round_loop(model, loop):
@@ -236,13 +245,17 @@ def mesh_sections(gmsh, faces, h, *, edge_intervals=None):
         for ids in loops:
             for edge in ids:
                 seeds.add(edge, n // len(ids))
+    offsets, positions, ribs = plan_offsets(gmsh, faces, circular, h, seeds)
     counts = seeds.solve()
     if any(counts[e] != count for e, count in explicit.items()):
         raise PrepError("incompatible_edge_seeds", "Section constraints conflict with an explicit seed.")
     for e, count in counts.items():
-        mesh.setTransfiniteCurve(e, count + 1)
+        if e in edges:
+            mesh.setTransfiniteCurve(e, count + 1)
     for f in charts:
         mesh.setTransfiniteSurface(f)
+    for f, corners in ribs.items():
+        mesh.setTransfiniteSurface(f, cornerTags=corners)
     for name, value in (
         ("Mesh.CrossFieldClosestPoint", 1),
         ("Mesh.Algorithm", 8),
@@ -257,10 +270,20 @@ def mesh_sections(gmsh, faces, h, *, edge_intervals=None):
     try:
         # Carry small, shared hole/edge seeds into the adjacent planar patch.
         gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
-        if circular:
+        trimmed = set()
+        if circular or offsets:
             mesh.generate(1)
+            emit_offsets(model, offsets, positions)
             for f, rings in circular.items():
                 _radial_chart(gmsh, f, rings, h)
+            if offsets:
+                from .residual_surface import _mesh_trim_chart
+
+                shared = set(positions) | {e for f in ribs for _, e in model.getBoundary([(2, f)], oriented=False)}
+                for f in set(faces) - set(circular) - set(offsets) - set(ribs) - set(charts):
+                    if any(e in shared for _, e in model.getBoundary([(2, f)], oriented=False)):
+                        _mesh_trim_chart(gmsh, f, h)
+                        trimmed.add(f)
             gmsh.option.setNumber("Mesh.MeshOnlyEmpty", 1)
         mesh.generate(2)
     finally:
@@ -269,12 +292,17 @@ def mesh_sections(gmsh, faces, h, *, edge_intervals=None):
     for e, count in explicit.items():
         if len(mesh.getElementsByType(1, e)[0]) != count:
             raise PrepError("incompatible_edge_seeds", f"The SDK changed the seed of curve {e}.")
-    result = {}
+    result = MeshedSections(set(offsets) | set(ribs) | trimmed)
+    if trimmed:
+        ids, xyz = point_table(gmsh)
     for f in faces:
         if list(mesh.getElementTypes(2, f)) != [3]:
             raise PrepError("incomplete_quad_section", f"Planar section {f} has incomplete quadrilaterals.")
         tags, nodes = mesh.getElementsByType(3, f)
         quads = nodes.reshape(-1, 4)
-        _smooth(gmsh, f, quads)
+        if f in trimmed:
+            check_surface(xyz, point_indices(ids, quads))
+        else:
+            _smooth(gmsh, f, quads)
         result[f] = tags, quads
     return result

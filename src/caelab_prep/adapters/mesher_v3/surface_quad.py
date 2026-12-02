@@ -448,11 +448,11 @@ def mesh_rectangular_panels(gmsh, faces, h):
     return True
 
 
-def full_quad_skin(gmsh, h):
+def full_quad_skin(gmsh, h, *, triangular_caps=False):
     from .quality_audit import quality_error
     from .residual_surface import seed_charts
 
-    seed_charts(gmsh, h)
+    protected = seed_charts(gmsh, h, triangular_caps=triangular_caps)
     gmsh.option.setNumber("Mesh.CrossFieldClosestPoint", 1)
     gmsh.option.setNumber("Mesh.Algorithm", 8)
     gmsh.option.setNumber("Mesh.RecombinationAlgorithm", 3)
@@ -467,3 +467,4 @@ def full_quad_skin(gmsh, h):
             raise quality_error(
                 "Full-quad meshing did not cover the entire CAD patch", surface=surface
             )
+    return protected

@@ -11,13 +11,21 @@ from .quality_audit import quality_error
 from .interfaces import SeedConstraints
 
 
-def seed_charts(gmsh, h):
+def _divisions(value):
+    # STEP reserialization perturbs integral length/spacing and turn ratios.
+    return ceil(value - 1e-8 * max(1., abs(value)))
+
+
+def seed_charts(gmsh, h, *, triangular_caps=False):
     """Share even rim divisions and map bounded four-sided charts by Coons interpolation."""
+    from .cusp_seeds import fit_cusp_seeds
+
     model = gmsh.model
     edges = {tag: set(map(int, model.getAdjacencies(1,tag)[1])) for _,tag in model.getEntities(1)}
     divisions = SeedConstraints()
-    periodic_spline = _periodic_spline(model)
-    profiles = _trim_size_profiles(model, h) if periodic_spline else {}
+    use_trim_charts = _use_trim_charts(model)
+    profiles = _trim_size_profiles(model, h) if use_trim_charts else {}
+    cusp_edges = fit_cusp_seeds(model, h, profiles) if use_trim_charts else set()
     for tag in edges:
         length = model.occ.getMass(1,tag)
         if length == 0:
@@ -30,7 +38,10 @@ def seed_charts(gmsh, h):
             raise quality_error("CAD edge has singular curvature", curve=tag)
         turn = length * np.mean(np.abs(curvature))
         density = profiles[tag][1][-1] if tag in profiles else 0.
-        divisions.add(tag, max(2,ceil(density),ceil(length/h-1e-9),ceil(turn/np.deg2rad(15))),even=True)
+        count = max(2, _divisions(density))
+        if tag not in cusp_edges:
+            count = max(count, _divisions(length / h), _divisions(turn / np.deg2rad(15)))
+        divisions.add(tag, count, even=True)
     for _, face in model.getEntities(2):
         _, loops = model.occ.getCurveLoops(face)
         if len(loops) != 1 or len(loops[0]) != 4:
@@ -42,26 +53,35 @@ def seed_charts(gmsh, h):
         if len(opposing) != 2:
             continue
         for a,b in opposing:
-            divisions.equal(a,b)
-        model.mesh.setTransfiniteSurface(face)
+            if a not in cusp_edges and b not in cusp_edges:
+                divisions.equal(a,b)
+        if cusp_edges.isdisjoint(ring):
+            model.mesh.setTransfiniteSurface(face)
         model.mesh.setRecombine(2,face)
     for edge, cells in divisions.solve().items():
         model.mesh.setTransfiniteCurve(edge, cells+1)
-    if periodic_spline:
+    if use_trim_charts:
         model.mesh.generate(1)
+        protected = []
         for edge,(parameter,density) in profiles.items():
             ids,_,values = model.mesh.getNodes(1,edge)
             if not len(ids):
                 continue
             ids = ids[np.argsort(values)]
+            if edge in cusp_edges:
+                # Cap fitting can slide ordinary shared nodes on their curve.
+                # Preserve the first and last bounded chords at a cusp.
+                protected.extend([ids[0], ids[-1]])
             positions = np.linspace(0,density[-1],len(ids)+2)[1:-1]
             u = np.interp(positions,density,parameter)
             coords = model.getValue(1,edge,u).reshape(-1,3)
             for n,param,point in zip(ids,u,coords,strict=True):
                 model.mesh.setNode(int(n),point,[param])
         for _,face in model.getEntities(2):
-            _mesh_trim_chart(gmsh, face, h)
+            _mesh_trim_chart(gmsh, face, h, triangular_caps=triangular_caps)
         gmsh.option.setNumber("Mesh.MeshOnlyEmpty", 1)
+        return tuple(protected)
+    return ()
 
 
 def _periodic_curves(model, surface):
@@ -69,9 +89,11 @@ def _periodic_curves(model, surface):
     return [edge for edge, count in Counter(edges).items() if count == 2]
 
 
-def _periodic_spline(model):
-    return any(model.getType(2,f) == "BSpline surface" and _periodic_curves(model,f)
-               for _,f in model.getEntities(2))
+def _use_trim_charts(model):
+    """Map periodic curved solids in their original STEP parameter charts."""
+    if not model.getEntities(3):
+        return False
+    return any(_periodic_curves(model, f) for _, f in model.getEntities(2))
 
 
 def _trim_size_profiles(model, h):
@@ -88,7 +110,7 @@ def _trim_size_profiles(model, h):
                 continue
             length = model.occ.getMass(1,int(edge))
             lo,hi = model.getParametrizationBounds(1,int(edge))
-            count = max(33,ceil(16*length/h)+1)
+            count = max(33,_divisions(16*length/h)+1)
             t = np.linspace(lo[0],hi[0],count)
             xyz = model.getValue(1,int(edge),t).reshape(-1,3)
             samples[edge] = t,xyz,np.full(len(t),h,dtype=float)
@@ -121,7 +143,7 @@ def _trim_size_profiles(model, h):
             continue
         if e not in samples:
             lo,hi = model.getParametrizationBounds(1,e)
-            t = np.linspace(lo[0],hi[0],max(33,ceil(16*length/h)+1))
+            t = np.linspace(lo[0],hi[0],max(33,_divisions(16*length/h)+1))
             xyz = model.getValue(1,e,t).reshape(-1,3)
             samples[e] = t,xyz,np.full(len(t),h,dtype=float)
         t,xyz,room = samples[e]
@@ -130,7 +152,7 @@ def _trim_size_profiles(model, h):
         lengths = np.linalg.norm(np.diff(xyz,axis=0),axis=1)
         direction = np.diff(xyz,axis=0)/np.maximum(lengths[:,None],np.finfo(float).tiny)
         turn = np.arccos(np.clip((direction[:-1]*direction[1:]).sum(1),-1,1)).sum()
-        count = max(2,ceil(length/h),ceil(turn/np.deg2rad(15)))
+        count = max(2,_divisions(length/h),_divisions(turn/np.deg2rad(15)))
         room[:] = np.minimum(room,length/(count+(count%2)))
     sites = [(xyz[room<.9*h],room[room<.9*h]) for _,xyz,room in samples.values() if np.any(room<.9*h)]
     if sites:
@@ -204,9 +226,9 @@ def _signature(model, volume):
 def open_periodic_charts(gmsh, plan):
     """Keep existing part identity and full volume while introducing chart seams."""
     model = gmsh.model
-    if _periodic_spline(model):
-        # Splitting a periodic B-spline face leaves its support periodic.
-        # Its trimming pcurves are meshed in an unwrapped chart below.
+    if _use_trim_charts(model):
+        # A seam is visited twice by the boundary of a periodic chart. Keep
+        # its signed pcurves so its two occurrences share physical node IDs.
         return plan
     occ = model.occ
     roots = [(3,int(v)) for v in plan.owner_by_volume]
@@ -331,6 +353,12 @@ def _prepare_chart(model, face, rings):
     periods = high-low
     periodic = []
     for axis in range(2):
+        # A trimmed cylinder can cross the angular seam even when its bounds
+        # cover only half a revolution. The support still repeats every 2π.
+        if axis == 0 and model.getType(2,face) == "Cylinder":
+            periods[axis] = 2*np.pi
+            periodic.append(axis)
+            continue
         a = low + np.array([.25,.5,.75])[:,None]*(high-low)
         b = a.copy()
         a[:,axis], b[:,axis] = low[axis],high[axis]
@@ -376,11 +404,16 @@ def _prepare_chart(model, face, rings):
     return projected,inverse
 
 
-def _mesh_trim_chart(gmsh, face, h):
+def _mesh_trim_chart(gmsh, face, h, *, triangular_caps=False):
     """Run Algorithm 8 on the unwrapped trim with prescribed shared rim nodes."""
-    from .kernel_bridge import quad_smooth
+    from .trim_quality import fit_on_cad, fit_trim_band
     model = gmsh.model
     rings, inverse = _prepare_chart(model,face,_trim_rows(model,face))
+    # Canonicalize local chart coordinates within the modelling tolerance
+    # before Delaunay/Blossom resolves equal predicates. Source node IDs and
+    # their original physical positions are retained on each shared trim.
+    quantum = min(gmsh.option.getNumber("Geometry.Tolerance"), 1e-8*h)
+    rings = [[(ids, np.rint(xy/quantum)*quantum) for ids, xy in ring] for ring in rings]
     parent = model.getCurrent()
     model.add("chart-" + uuid4().hex)
     try:
@@ -456,12 +489,13 @@ def _mesh_trim_chart(gmsh, face, h):
         a,b,c = chart[indices[0,:3]]
         if (b[0]-a[0])*(c[1]-a[1]) < (b[1]-a[1])*(c[0]-a[0]):
             compact = compact[:,::-1]
-        chart[used] = quad_smooth(chart[used],compact,rim[used] != 0,iterations=12)
-        interior = used[rim[used] == 0]
+        chart, indices, rim = fit_trim_band(chart[used], compact, rim[used])
+        interior = np.flatnonzero(rim == 0)
     finally:
         model.remove()
         model.setCurrent(parent)
 
+    fit_on_cad(chart, indices, rim, inverse, triangles=triangular_caps)
     coords,params = inverse(chart[interior])
     inside = model.isInside(2,face,params.ravel(),parametric=True) if len(params) else 0
     if inside != len(params):

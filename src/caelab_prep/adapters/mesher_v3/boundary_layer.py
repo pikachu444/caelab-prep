@@ -300,7 +300,7 @@ def _opposing_vertices(points, faces, inward, distance, failed, tolerance):
     return vertices
 
 
-def _limit_triangular_front(outer, proposed, faces, local_h):
+def _limit_triangular_front(outer, proposed, faces, local_h, tangent=None):
     """Backtrack connected wall columns using their real opposed-surface chords."""
     from . import kernel_bridge
 
@@ -318,9 +318,33 @@ def _limit_triangular_front(outer, proposed, faces, local_h):
     outer_faces = outer[faces]
     normals = np.cross(outer_faces[:,1]-outer_faces[:,0],outer_faces[:,2]-outer_faces[:,0])
     normals /= np.linalg.norm(normals,axis=1)[:,None]
+    # Each incident wall imposes its own lower bound on this column's length.
+    # Backtracking the opposite wall must not move an already short column
+    # through that bound. A feasible tangential displacement can still exist.
+    total_depth = -np.einsum("fvi,fi->fv", displacement[faces], normals)
+    if np.any(total_depth <= 0):
+        raise quality_error("A proposed wall column leaves its incident material")
+    minimum = np.zeros(len(outer))
+    for column in range(faces.shape[1]):
+        node = faces[:,column]
+        np.maximum.at(minimum, node, (local_h[node] / 8) / total_depth[:,column])
+    maximum = np.minimum(1., ray_limit)
+    if np.any(minimum > maximum):
+        raise quality_error("Backtracking exhausted local wall thickness",
+                            minimum_layer_ratio=float(np.min(maximum / minimum) / 16))
+    # Leave room for cancellation in the absolute coordinates used below.
+    minimum = np.minimum(maximum, minimum * (1 + 1e-8))
     src, dst = faces.ravel(), np.roll(faces,-1,axis=1).ravel()
     for _ in range(32):
+        pinned = np.any(scale < minimum)
+        scale = np.maximum(scale, minimum)
         inner = outer + np.minimum(scale,ray_limit)[:,None]*displacement
+        if pinned:
+            from .wall_front import relax_columns
+
+            if tangent is None:
+                tangent = _wall_direction(outer, faces)[3]
+            inner = relax_columns(outer, inner, faces, normals, local_h, tangent, _WEDGE_CORNERS)
         points, inward, distance = _opposed_chords(inner,faces)
         # Finite backtracking must leave resolvable positive normal thickness
         # for both layers. They equally share the combined normal displacement.
@@ -364,6 +388,10 @@ def fill_residual(gmsh, volume, size, mode, solver_target):
         raise PrepError("solver_element_unsupported", "A residual OpenCourant volume requires tied mode")
     outer_tags, outer, faces = _surface_rows(gmsh, volume, 4 if tied else 3, size)
     check_surface(outer, faces)
+    if not tied:
+        from .wall_refine import refine_opposed_skin
+
+        outer_tags, outer, faces = refine_opposed_skin(gmsh, volume, outer_tags, outer, faces)
     inward, miter, local_h, tangent = _wall_direction(outer, faces)
     triangles = _triangulate(outer, faces)
     eps = 32*np.finfo(float).eps*max(1., np.abs(outer).max())
@@ -380,11 +408,19 @@ def fill_residual(gmsh, volume, size, mode, solver_target):
     if tied:
         inner = planarize(inner, faces, .3 * thickness)
     else:
-        inner = _limit_triangular_front(outer, inner, faces, local_h)
+        inner = _limit_triangular_front(outer, inner, faces, local_h, tangent)
     check_surface(inner, faces)
     facets = _clearance(inner, faces, local_h)
     check_surface(inner, facets)
     core, tetra = fill_plc(gmsh, inner, facets)
+    if not tied:
+        from .front_opt import improve_front
+
+        core, tetra = improve_front(outer, facets, local_h, core, tetra)
+        inner = core[:len(outer)]
+        check_surface((outer + inner) * .5, faces)
+        check_surface(inner, faces)
+        _clearance(inner, faces, local_h)
     mesh = gmsh.model.mesh
     middle = _append_nodes(mesh, volume, (inner+outer)/2)
     inner_ids = _append_nodes(mesh, volume, inner)

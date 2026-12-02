@@ -24,11 +24,76 @@ def check_edge_roles(gmsh):
 
 def elevate(gmsh):
     """Use the OCC entity classification at the time interpolation nodes are created."""
+    from .trim_sag import project_trim_midsides
+
     gmsh.option.setNumber("Mesh.SecondOrderIncomplete", 1)
     gmsh.option.setNumber("Mesh.SecondOrderLinear", 0)
     gmsh.option.setNumber("Mesh.Renumber", 0)
     gmsh.model.mesh.setOrder(2)
+    project_trim_midsides(gmsh)
     check_edge_roles(gmsh)
+
+
+def _repair_midside_stars(mesh, tags, xyz, movable, star, grade):
+    """Move a free midside only when the worst determinant of its full star improves."""
+    from .kernel_bridge import gauss_audit
+
+    incidence = {}
+    for node in movable:
+        incident = []
+        vertices = []
+        for ids, conn, corners, grad in star:
+            hit = (conn == node).any(1)
+            if hit.any():
+                rows = conn[hit]
+                local, inverse = np.unique(rows, return_inverse=True)
+                incident.append((ids[hit], local, inverse.reshape(rows.shape), grad))
+                vertices.append(rows[:, :corners].ravel())
+        incidence[node] = incident, np.unique(np.concatenate(vertices))
+
+    def margin(incident):
+        worst = np.inf
+        for ids, local, conn, grad in incident:
+            lo, hi = gauss_audit(xyz[local], conn, grad)
+            scale = np.maximum(np.abs(hi), np.finfo(float).tiny)
+            bound = mesh.getElementQualities(ids, "minDetJac")
+            worst = min(worst, (lo / scale - .15).min(), (bound / scale).min())
+        return worst
+
+    def put(node, point):
+        xyz[node] = point
+        mesh.setNode(int(tags[node]), point, [])
+
+    for _ in range(5):
+        moved = False
+        for node, (incident, vertices) in incidence.items():
+            initial = margin(incident)
+            if initial > 0:
+                continue
+            anchor = xyz[node].copy()
+            delta = xyz[vertices] - anchor
+            lengths = np.linalg.norm(delta, axis=1)
+            valid = lengths > np.finfo(float).tiny
+            if not valid.any():
+                continue
+            directions = delta[valid] / lengths[valid, None]
+            steps = np.median(lengths[valid]) * np.array([.03, .09, .18, .30])
+            offsets = np.vstack((directions, -directions))[:, None, :] * steps[None, :, None]
+            best, chosen = initial, anchor
+            for trial in anchor + offsets.reshape(-1, 3):
+                put(node, trial)
+                value = margin(incident)
+                if value > best:
+                    best, chosen = value, trial
+                if value > 1e-6:
+                    break
+            put(node, chosen)
+            moved |= best > initial + 1e-9
+        if grade()[0]:
+            return True
+        if not moved:
+            break
+    return False
 
 
 def repair_interior(gmsh):
@@ -139,4 +204,7 @@ def repair_interior(gmsh):
             if margin > best:
                 best, chosen = margin, values
     set_positions(chosen)
+    if _repair_midside_stars(mesh, tags, xyz, movable, star, grade):
+        return
+    _, best = grade()
     raise quality_error("Quadratic interior curvature could not satisfy determinant bounds", margin=best)

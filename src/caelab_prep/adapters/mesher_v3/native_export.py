@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from contextlib import contextmanager
 from dataclasses import dataclass
-from math import isfinite, sqrt
+from math import isfinite, pi, sqrt
 from numbers import Integral
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -318,18 +318,24 @@ class MeshResult:
                             f.write(f"{node},{i},{_ccx_real(value)}\n")
                 f.write("*EL PRINT,ELSET=ALLE\nS\n*NODE PRINT,NSET=ALLN\nU,RF\n*END STEP\n")
             else:
+                wave_speed = sqrt(young_modulus / mass_density)
+                root = self.xyz[np.searchsorted(self.node_tags, supports)].mean(axis=0)
+                span = float(np.linalg.norm(self.xyz - root, axis=1).max())
+                # Estimate the first bending period from the supported span. For solids,
+                # an equal-volume circular section gives I/A = A/(4*pi).
+                if shells:
+                    gyration = shell_thickness_mm / sqrt(12.0)
+                elif self.mesh_volume and self.mesh_volume > 0:
+                    gyration = sqrt(self.mesh_volume / (4 * pi * span))
+                else:
+                    gyration = span / sqrt(12.0)
+                bending_period = 2 * pi * span**2 / (1.875104**2 * wave_speed * gyration)
+                period = max(4 * span / wave_speed, bending_period)
                 if ramp_time_s is None:
-                    radius = np.linalg.norm(self.xyz - self.xyz.mean(axis=0), axis=1).max()
-                    wave_speed = sqrt(young_modulus / mass_density)
-                    ramp_time_s = 800 * radius / wave_speed
+                    ramp_time_s = 5 * period
                     if shells:
-                        # First bending period of a cantilever strip of this span and thickness.
-                        root = self.xyz[np.searchsorted(self.node_tags, supports)].mean(axis=0)
-                        span = np.linalg.norm(self.xyz - root, axis=1).max()
-                        period = (
-                            2 * np.pi * sqrt(12.0) / 1.875104**2 * span**2 / (wave_speed * shell_thickness_mm)
-                        )
-                        ramp_time_s = max(ramp_time_s, 5 * period)
+                        radius = np.linalg.norm(self.xyz - self.xyz.mean(axis=0), axis=1).max()
+                        ramp_time_s = max(ramp_time_s, 800 * radius / wave_speed)
                 if not isfinite(ramp_time_s) or ramp_time_s <= 0:
                     raise PrepError("invalid_value", "The load ramp time must be finite and positive.")
                 hold = ramp_time_s if hold_time_s is None else hold_time_s
@@ -346,10 +352,11 @@ class MeshResult:
                     shell_thickness_mm,
                     ramp_time_s,
                     hold,
+                    period,
                 )
         return Path(output_dir) / filename
 
-    def _rad_analysis(self, f, stage, supports, forces, young, poisson, density, thickness, ramp, hold):
+    def _rad_analysis(self, f, stage, supports, forces, young, poisson, density, thickness, ramp, hold, period):
         units = f"{'Mg':>20}{'mm':>20}{'s':>20}\n"
         f.write("#RADIOSS STARTER\n/BEGIN\nmodel\n      2024\n" + units * 2)
         f.write(rad.material_block(1, "Elastic material", density, young, poisson))
@@ -358,12 +365,11 @@ class MeshResult:
             if kinds <= _SHELL:
                 prop = rad.shell_block(part, "Shell section", thickness)
             elif kinds in ({5}, {17}):
-                # Fully integrated bricks for elastic static response. The
-                # shear-locking-free linear formulation has no reduced-mode energy.
-                form = 18 if kinds == {5} else 16
-                strain = 0 if form == 18 else 4
+                # HEPH uses physical hourglass stabilization for the linear brick.
+                form = 24 if kinds == {5} else 16
+                strain = 1 if form == 24 else 4
                 prop = (
-                    f"/PROP/SOLID/{part}\nFully integrated brick\n"
+                    f"/PROP/SOLID/{part}\nElastic brick\n"
                     + "".join(f"{i:10d}" for i in (form, strain, 0, 0, 0, 0, 1000, 1))
                     + rad.real(0)
                     + "\n"
@@ -396,14 +402,26 @@ class MeshResult:
                     load_id += 1
                     f.write(rad.load_block(load_id, "Nodal force", group, 1, axis, value))
         self._rad_ties(f, len(forces) + 2)
+        if thickness is None:
+            # Apply mass-proportional damping only after the applied load is constant.
+            # C/M = 2*zeta*omega for the estimated first bending mode.
+            group = len(forces) + len(self.ties) + 2
+            f.write(rad.member_block("GRNOD/NODE", group, "Settling nodes", map(int, self.node_tags)))
+            alpha = 2 * 0.7 * (2 * pi / period)
+            f.write(
+                "/DAMP/1\nConstant-load settling\n"
+                + rad.real(alpha) + rad.real(0) + f"{group:10d}{0:10d}"
+                + rad.real(ramp) + rad.real(end) + "\n"
+            )
         f.write("/END\n")
         fields = (
             "/ANIM/SHELL/TENS/STRESS/MEMB"
             if thickness is not None and self.blocks[0].kind in _SHELL
             else "/ANIM/BRICK/TENS/STRESS"
         )
+        relaxation = "/ADYREL\n" if thickness is not None else ""
         (stage / "model_0001.rad").write_text(
-            f"/RUN/model/1\n{end:.14g}\n/ADYREL\n/PRINT/-10\n/ANIM/DT\n0 {end / 10:.14g}\n"
+            f"/RUN/model/1\n{end:.14g}\n{relaxation}/PRINT/-10\n/ANIM/DT\n0 {end / 10:.14g}\n"
             f"/ANIM/VECT/DISP\n/ANIM/VECT/FEXT\n/ANIM/VECT/FREAC\n{fields}\n"
             f"/TFILE/4\n{end / 200:.14g}\n/END\n",
             encoding="ascii",

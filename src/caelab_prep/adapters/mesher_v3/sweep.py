@@ -265,17 +265,23 @@ def _mesh_prisms(gmsh, plan):
         gmsh.model.mesh.addElementsByType(vol, 5, [], connectivity.ravel())
 
 
-def _triangulate_caps(gmsh, faces):
+def _triangulate_caps(gmsh, faces, protected):
     from .boundary_layer import triangulate_cad_caps
+    from .trace_smooth import smooth_triangle_traces
 
     triangulate_cad_caps(gmsh, faces)
+    smooth_triangle_traces(gmsh, faces, protected)
 
 
 def mesh_zones(gmsh, plan):
+    if plan.ported:
+        from .ported_sweep import emit
+
+        return emit(gmsh, *plan.ported, plan.h, plan.mode == "tied")
     if plan.stack is not None:
         from .section_stack import emit_stack
 
-        emit_stack(gmsh, plan.stack, tied=plan.mode == "tied")
+        emit_stack(gmsh, plan.stack, tied=plan.mode == "tied", pure_hex=plan.solver_target == "opencourant")
         return
     if plan.curved:
         from .curved_sweep import emit
@@ -289,6 +295,7 @@ def mesh_zones(gmsh, plan):
     faces = [s for _, s in gmsh.model.getEntities(2)]
     if plan.shell and mesh_rectangular_panels(gmsh, faces, plan.h):
         return
-    full_quad_skin(gmsh, plan.h)
-    if not plan.shell and plan.mode == "conformal" and plan.solver_target == "calculix":
-        _triangulate_caps(gmsh, faces)
+    triangular_caps = not plan.shell and plan.mode == "conformal" and plan.solver_target == "calculix"
+    protected = full_quad_skin(gmsh, plan.h, triangular_caps=triangular_caps)
+    if triangular_caps:
+        _triangulate_caps(gmsh, faces, protected)

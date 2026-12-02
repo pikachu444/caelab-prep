@@ -35,6 +35,7 @@ class GeometryPlan:
     fillets: tuple = ()
     stack: object | None = None
     source_wires: tuple = ()
+    ported: tuple = ()
 
 
 def _faces(gmsh, volume):
@@ -229,7 +230,7 @@ def _retained_wires(gmsh, volume, features):
     )
 
 
-def prepare_geometry(gmsh, h, mode, solver_target):
+def prepare_geometry(gmsh, h, mode, solver_target, *, step=None):
     model = gmsh.model
     roots = model.getEntities(3)
     if not roots:
@@ -284,6 +285,13 @@ def prepare_geometry(gmsh, h, mode, solver_target):
                 solver_target,
                 curved=((volume, curved),),
             )
+        if step is not None and not audit:
+            from .ported_sections import find_port
+
+            port = find_port(gmsh, volume, h)
+            if port is not None:
+                return GeometryPlan(owners, (), (), False, h, mode, solver_target,
+                                    ported=(volume, port, step))
     axis = _parallel_cylinders(gmsh, owners)
     sweeps = tuple(_prism(gmsh, v, h, axis) for v in owners)
     if all(s is not None for s in sweeps):

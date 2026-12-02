@@ -26,6 +26,7 @@ class Cap:
     loops: tuple
     height_gradient: np.ndarray
     height_origin: float
+    vertex_heights: tuple[float, ...]
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,8 @@ class Stack:
     basis: np.ndarray
     caps: tuple[Cap, ...]
     h: float
+    lateral_contacts: tuple[tuple[int, int], ...]
+    tolerance: float
 
 
 def classify_stack(gmsh, owners, axis, h):
@@ -70,15 +73,16 @@ def classify_stack(gmsh, owners, axis, h):
     caps = []
     for s, p, normal, cosine in planar:
         loops = []
+        vertex_heights = []
         for loop in model.occ.getCurveLoops(s)[1]:
             trims = []
             for raw in loop:
                 edge = int(raw)
                 lo, hi = model.getParametrizationBounds(1, edge)
                 t = np.linspace(lo[0], hi[0], 5)
-                points = (model.getValue(1, edge, t).reshape(-1, 3) - origin) @ frame[
-                    :2
-                ].T
+                relative = model.getValue(1, edge, t).reshape(-1, 3) - origin
+                vertex_heights.extend(relative[[0, -1]] @ axis)
+                points = relative @ frame[:2].T
                 points = np.round(points, decimals)
                 if straight_curve(model, edge):
                     trims.append(Trim("line", points[[0, -1]]))
@@ -103,9 +107,18 @@ def classify_stack(gmsh, owners, axis, h):
                 tuple(loops),
                 -(frame[:2] @ normal) / cosine,
                 (p - origin) @ normal / cosine,
+                tuple(vertex_heights),
             )
         )
-    return Stack(origin, frame, tuple(caps), h)
+    cap_faces = {c.face for c in caps}
+    lateral_contacts = []
+    for s in surfaces:
+        if s not in cap_faces:
+            adjacent = tuple(int(v) for v in model.getAdjacencies(2, s)[0] if v in owners)
+            if len(adjacent) == 2:
+                lateral_contacts.append(adjacent)
+    return Stack(origin, frame, tuple(caps), h, tuple(lateral_contacts),
+                 gmsh.option.getNumber("Geometry.Tolerance"))
 
 
 def _project_curve(occ, trim, edges, vertices, h):
@@ -199,32 +212,43 @@ def _intervals(cap_list, center):
     return out
 
 
-def _stations(stack, volume):
-    # Only horizontal trimmed boundaries can change ownership across an entire
-    # height station. A sloped roof terminates its own footprint locally.
+def _stations(stack, group):
+    # Use source vertices, not the rounded coordinates of a projected wire.
+    # A horizontal face gives a more direct height datum than an incident
+    # inclined face evaluated at the end of its projected trim.
     levels = []
     for cap in stack.caps:
-        if volume in cap.owners:
-            for loop in cap.loops:
-                for trim in loop:
-                    levels.extend(_height(cap, trim.points[[0, -1]]))
-    values = sorted(levels)
-    return np.array(
-        [values[0]] + [b for a, b in zip(values, values[1:]) if b - a > 1e-7 * stack.h]
-    )
+        if group.isdisjoint(cap.owners):
+            continue
+        if np.linalg.norm(cap.height_gradient) < 1e-8:
+            levels.append((cap.height_origin, 0, cap.face))
+        else:
+            levels.extend((z, 1, cap.face) for z in cap.vertex_heights)
+    clusters = []
+    for entry in sorted(levels):
+        if not clusters or entry[0] - clusters[-1][0][0] > stack.tolerance:
+            clusters.append([])
+        clusters[-1].append(entry)
+    return np.array([min(rows, key=lambda r: (r[1], r[2]))[0] for rows in clusters])
 
 
 def _heights(
-    bottom, top, stations, h, max_height, upper_taper=False, lower_taper=False
+    bottom, top, stations, spacing, max_height, tolerance, upper_taper=False, lower_taper=False
 ):
+    # Resolve an inclined trim endpoint on its existing material station.
+    def datum(z):
+        nearest = stations[np.argmin(abs(stations - z))]
+        return nearest if abs(nearest - z) <= tolerance else z
+
+    bottom, top = datum(bottom), datum(top)
     cuts = [
         bottom,
-        *stations[(stations > bottom + 1e-8 * h) & (stations < top - 1e-8 * h)],
+        *stations[(stations > bottom + tolerance) & (stations < top - tolerance)],
         top,
     ]
     heights = [bottom]
     for i, (a, b) in enumerate(zip(cuts, cuts[1:])):
-        if b - a > 1e-8 * h:
+        if b - a > tolerance:
             minimum = (
                 1
                 if (upper_taper and i == len(cuts) - 2) or (lower_taper and i == 0)
@@ -233,7 +257,7 @@ def _heights(
             # Half-integer target counts from an OCC plane can differ by a few
             # ulps across a rigidly transformed rectangular column footprint.
             # Use the same lower count throughout that tie neighborhood.
-            n = max(minimum, ceil((b-a)/h-.5-1e-8), ceil((b-a)/max_height-1e-8))
+            n = max(minimum, ceil((b-a)/spacing-.5-1e-8), ceil((b-a)/max_height-1e-8))
             heights.extend(np.linspace(a, b, n + 1)[1:])
     return np.asarray(heights)
 
@@ -242,23 +266,29 @@ class _LiftedMesh:
     def __init__(self):
         self.xy_ids = []
         self.heights = []
+        self.volumes = []
         self.count = 0
         self.cells = defaultdict(list)
 
-    def nodes(self, ids, heights):
+    def nodes(self, ids, heights, volume):
         ids, heights = np.broadcast_arrays(ids, heights)
         self.xy_ids.append(ids.ravel())
         self.heights.append(heights.ravel())
+        self.volumes.append(np.full(ids.size, volume, dtype=np.int32))
         local = np.arange(self.count, self.count + ids.size, dtype=np.int64)
         self.count += ids.size
         return local.reshape(ids.shape)
 
     def finish(self, xy, stack):
         footprint, z = np.concatenate(self.xy_ids), np.concatenate(self.heights)
-        # Adjacent lifted patches share the exact planar node. Resolve their
-        # axial station within OCC's geometric precision, globally and once.
-        order = np.lexsort((z,footprint))
-        starts = np.r_[True, (np.diff(footprint[order])!=0) | (np.diff(z[order])>1e-9*stack.h)]
+        volume = np.concatenate(self.volumes)
+        # Within each CAD solid a column is identified by its section-mesh
+        # node. Only a separately verified original two-sided CAD face can
+        # join nodes of different solids.
+        order = np.lexsort((z, footprint, volume))
+        starts = np.r_[True, (np.diff(volume[order]) != 0)
+                       | (np.diff(footprint[order]) != 0)
+                       | (np.diff(z[order]) != 0)]
         first = order[starts]
         back = np.empty_like(order)
         back[order] = np.cumsum(starts)-1
@@ -268,7 +298,7 @@ class _LiftedMesh:
         )
         return xyz, {
             k: back.ravel()[np.concatenate(rows)] + 1 for k, rows in self.cells.items()
-        }
+        }, footprint[first]
 
 
 def _cells_from_columns(columns, table, volume):
@@ -305,32 +335,81 @@ def _lift(gmsh, stack, belongs, sections):
     xy = xyz.reshape(-1, 3)[permutation, :2]
     grid = _LiftedMesh()
     stations = {}
-    axial_spacing = defaultdict(lambda: np.inf)
+    height_limit = defaultdict(lambda: np.inf)
+    column_lengths = defaultdict(float)
+    volumes = defaultdict(float)
     patches = []
     for face, (_, quad_tags) in sections.items():
         quads = np.searchsorted(tags, quad_tags)
         corners = xy[quads]
         edges = np.roll(corners, -1, axis=1) - corners
         local_h = np.linalg.norm(edges, axis=2).min()
+        maximum = 9.5 * local_h
+        if face in getattr(sections, "wall_faces", ()):
+            # Narrow walls connect the axial stations all the way across the
+            # cap. Bound axial spacing by the actual shortest wall-rim chord.
+            # The factor below four leaves room for CAD pcurve evaluation.
+            rim = gmsh.model.getBoundary([(2, face)], oriented=False)
+            for _, edge in rim:
+                _, ends = gmsh.model.mesh.getElementsByType(1, int(edge))
+                points = xy[np.searchsorted(tags, ends).reshape(-1, 2)]
+                chord = np.linalg.norm(points[:, 1]-points[:, 0], axis=1).min()
+                maximum = min(maximum, 8*local_h, 3.88*chord)
+        # When curved trims enclose the whole section, its outside wall
+        # surrounds the bulk. Use its rim chords in the axial schedule.
+        # A local transition around a hole in a larger sheet can instead
+        # preserve the coarse spacing in the surrounding material.
+        _, wires = gmsh.model.occ.getCurveLoops(face)
+        if len(wires) == 1 and all(gmsh.model.getType(1, int(c)) in ("Circle", "Ellipse")
+                                   for c in wires[0]):
+            for edge in wires[0]:
+                _, ends = gmsh.model.mesh.getElementsByType(1, int(edge))
+                points = xy[np.searchsorted(tags, ends).reshape(-1, 2)]
+                chord = np.linalg.norm(points[:, 1] - points[:, 0], axis=1).min()
+                maximum = min(maximum, 4.0 * chord)
         signed = edges[:, 0, 0] * (-edges[:, 3, 1]) - edges[:, 0, 1] * (-edges[:, 3, 0])
         quads = np.where((signed < 0)[:, None], quads[:, ::-1], quads)
         center = np.asarray(gmsh.model.occ.getCenterOfMass(2, face)[:2])
+        area = gmsh.model.occ.getMass(2, face)
         for volume, lower, upper in _intervals(belongs[face], center):
             patches.append((volume, lower, upper, quads))
-            axial_spacing[volume] = min(axial_spacing[volume], 9.5 * local_h)
+            height_limit[volume] = min(height_limit[volume], maximum)
+            thickness = _height(upper, center) - _height(lower, center)
+            column_lengths[volume] += len(quads) * thickness
+            volumes[volume] += area * thickness
+    # A lateral CAD contact carries entire axial edges, so its two owners
+    # must agree on every break and interval count. Cap-to-cap contacts
+    # share only their two-dimensional footprint.
+    groups = {v: {v} for v in height_limit}
+    for a, b in stack.lateral_contacts:
+        joined = groups[a] | groups[b]
+        for v in joined:
+            groups[v] = joined
+    spacing = {}
+    for group in {frozenset(g) for g in groups.values()}:
+        levels = _stations(stack, group)
+        max_height = min(height_limit[v] for v in group)
+        # Tight CAD rings can make the planar cells much smaller than h².
+        # Choose the axial spacing for a nominal cell volume of h³ using the
+        # actual number of seed columns. Thickness and aspect constraints
+        # still take precedence when laying out each material interval.
+        axial = stack.h**3 * sum(column_lengths[v] for v in group) / sum(volumes[v] for v in group)
+        for v in group:
+            stations[v] = levels
+            height_limit[v] = max_height
+            spacing[v] = axial
     for volume, lower, upper, quads in patches:
-        if volume not in stations:
-            stations[volume] = _stations(stack, volume)
-        h = axial_spacing[volume]
+        maximum = height_limit[volume]
         low_taper = np.linalg.norm(lower.height_gradient) > 1e-8
         high_taper = np.linalg.norm(upper.height_gradient) > 1e-8
         nodes, local = np.unique(quads, return_inverse=True)
         local = local.reshape(-1, 4)
         if not low_taper and not high_taper:
             levels = _heights(
-                lower.height_origin, upper.height_origin, stations[volume], stack.h, h
+                lower.height_origin, upper.height_origin, stations[volume],
+                spacing[volume], maximum, stack.tolerance,
             )
-            ids = grid.nodes(nodes[None, :], levels[:, None])
+            ids = grid.nodes(nodes[None, :], levels[:, None], volume)
             cells = np.concatenate((ids[:-1, local], ids[1:, local]), axis=-1)
             grid.cells[volume, 5].append(cells.reshape(-1, 8))
             continue
@@ -342,8 +421,9 @@ def _lift(gmsh, stack, belongs, sections):
                     "unmatched_stack_section",
                     "Material intervals cross inside a footprint.",
                 )
-            levels = _heights(a, b, stations[volume], stack.h, h, high_taper, low_taper)
-            columns.append(grid.nodes(n, levels))
+            levels = _heights(a, b, stations[volume], spacing[volume], maximum,
+                              stack.tolerance, high_taper, low_taper)
+            columns.append(grid.nodes(n, levels, volume))
         region = defaultdict(list)
         for row in local:
             _cells_from_columns([columns[i] for i in row], region, volume)
@@ -352,7 +432,7 @@ def _lift(gmsh, stack, belongs, sections):
     return grid.finish(xy, stack)
 
 
-def emit_stack(gmsh, stack, *, tied=False):
+def emit_stack(gmsh, stack, *, tied=False, pure_hex=False):
     from .planar_sections import mesh_sections
     from .stack_skin import publish_stack
 
@@ -362,8 +442,11 @@ def emit_stack(gmsh, stack, *, tied=False):
     try:
         belongs = project_stack(gmsh, stack)
         sections = mesh_sections(gmsh, belongs, stack.h)
-        xyz, cell_table = _lift(gmsh, stack, belongs, sections)
+        xyz, cell_table, footprint = _lift(gmsh, stack, belongs, sections)
     finally:
         model.remove()
         model.setCurrent(source)
-    publish_stack(gmsh, xyz, cell_table, stack.h, stack.basis[2], tied=tied)
+    if pure_hex and any(kind == 6 for _, kind in cell_table):
+        from .prism_caps import quadrangulate_ribs
+        xyz, cell_table, footprint = quadrangulate_ribs(model, xyz, cell_table, footprint, stack.tolerance)
+    publish_stack(gmsh, xyz, cell_table, stack.h, stack.basis[2], footprint, tied=tied)
