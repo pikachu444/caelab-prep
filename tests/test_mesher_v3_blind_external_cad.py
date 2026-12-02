@@ -53,15 +53,15 @@ def _compute_min_edge_ratio(mesh: referee.Mesh, target_size: float) -> tuple[flo
     """Return (min_edge / target_size, p01_edge / target_size) across all physical cells."""
     ratios = []
     for blk in mesh.blocks:
-        if blk.dim not in (2, 3) or not len(blk.conn):
+        if blk.kind not in (2, 3, 9, 10, 4, 11, 5, 17, 6, 18, 7, 19) or not len(blk.conn):
             continue
         pts = mesh.xyz[blk.conn]
         n_v = pts.shape[1]
-        if blk.type in (4, 11):  # Tet
+        if blk.kind in (4, 11):  # Tet
             pairs = ((0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3))
-        elif blk.type in (5, 17):  # Hex
+        elif blk.kind in (5, 17):  # Hex
             pairs = ((0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7))
-        elif blk.type in (6, 18):  # Wedge
+        elif blk.kind in (6, 18):  # Wedge
             pairs = ((0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3), (0, 3), (1, 4), (2, 5))
         else:
             pairs = tuple((i, (i + 1) % min(n_v, 4)) for i in range(min(n_v, 4)))
@@ -115,7 +115,7 @@ def test_blind_external_cad_corpus_configured_or_skipped(tmp_path):
         assert sha256(anon_step.read_bytes()).digest() == digest
         msh = referee.find_msh(out_dir)
         mesh = referee.mesh_from_file(msh)
-        fam_counts = {blk.type: len(blk.conn) for blk in mesh.blocks}
+        fam_counts = {blk.kind: len(blk.conn) for blk in mesh.blocks}
         assert 7 not in fam_counts, f"Pyramid5 leaked in {src.name}"
 
         min_r, p01_r = _compute_min_edge_ratio(mesh, h)
