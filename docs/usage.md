@@ -423,7 +423,7 @@ mesh = generate_mesh_v3(Path("part.step"), Path("mesh-output"), 3.0,
 mesh.write_calculix(Path("mesh-output/part.inp"))
 ```
 
-`write_calculix`는 절점·요소를 담은 메시 include를 씁니다. 구속과 하중이 있는 실행 덱에는 `export_analysis`에 원래 절점 ID별 `support_nodes`·`nodal_forces`와 탄성계수·푸아송비·밀도를 전달합니다. 셸에는 두께도 지정합니다. 해석 단위는 N, mm, Mg, s입니다. V3의 형상·정확도·성능 확인 범위는 [산업 벤치마크 기록](mesher-v3-architecture-and-benchmarks.md#step-2-verification)에 있습니다.
+`write_calculix`는 절점·요소를 담은 메시 include를 씁니다. 구속과 하중이 있는 실행 덱에는 `export_analysis`에 원래 절점 ID별 `support_nodes`·`nodal_forces`와 탄성계수·푸아송비·밀도를 전달합니다. 셸에는 두께도 지정합니다. 해석 단위는 N, mm, Mg, s입니다. 형상별 지원 범위, CalculiX 기준해와의 오차, OpenCourant 해석 결과 및 대형 모델 측정값을 함께 제공합니다. [산업 벤치마크 기록](mesher-v3-architecture-and-benchmarks.md#iteration-2-verification)
 
 <a id="cad-mesher-backend"></a>
 

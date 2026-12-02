@@ -120,3 +120,107 @@ The Windows x64 and WSL Ubuntu x64 wheels built from the implementation commit p
 Original node and cell connectivity were also checked at material junctions. The nine-part tied assembly retained 4,774 coincident contact-node groups across 12 interfaces. The independent two-part and four-part star controls transferred a 1 N load with CalculiX 2.21 and OpenCourant 20261011. A four-part face cycle without a common primary returned an error before changing the mesh. Parts meeting only at a point or edge kept separate node IDs. Native validation used fixed translations on independent degrees of freedom.
 
 The native C ABI definitions and numbered status enum are in [cmv3.h](../src/caelab_prep/adapters/mesher_v3/_native/include/cmv3.h). Its dense, zero-based buffers carry explicit lengths and output capacities. The ADR specifies the five operations and ABI version. The header defines their binary signatures.
+
+<a id="iteration-2-verification"></a>
+
+## Iteration 2 measurements, 2 December 2026
+
+Implementation `3dbdddbb9eeb9856accad2d2e658fce7869366d1` uses the coordinator's test revision `dbd05cf7a50bf1794b4ea964737db404e6acddf0`. The product tests and their thresholds are unchanged. The reference mesher now splits overlong tetrahedral edges throughout their incident cells and projects new boundary nodes back onto their original CAD entities. The Windows kernel SHA-256 is `7f6418b2b1bbc31828efbbb42b91051e6c011a2e8b9b61033dada1bbc94e111a`. The existing Linux library SHA-256 is `38947067841ab43843bae59d071e78aa9dfff18e80fadde2146036a95fa79569`. This iteration changes Python and retains the preceding C++17 binaries.
+
+The combined six-file run on Windows reported **`29 failed, 59 passed, 19 warnings in 5937.82s (1:38:57)`**, with zero skips. It collected 88 tests. The failures by case were 11 for the bracket, 4 for the elbow, 0 for the ported housing, 5 for the casting, 3 for the conrod, 2 for the bolted assembly, 1 for the clevis and 3 for the shell. The four kernel, cavity-size, material-junction and planar-contact files passed all 15 controls. Release acceptance remains open.
+
+The pre-existing core regression suite on Windows with Qt offscreen reported `2793 passed, 246 skipped, 929 warnings in 1579.05s (0:26:19)`. The two new rib and boundary-layer regression files reported `7 passed in 42.65s`. The external blind corpus was outside this run.
+
+### CAD and mesh
+
+The following measurements use millimetres. Volumes are in mm³, shell areas are in mm² and family fractions are integrated by volume. The scaled Jacobian columns give minimum, first percentile and volume-weighted raw mean. Values on rejected intermediates describe the actual failure.
+
+| Case and mesh | Cells | FE measure | Hex+wedge / hex fraction | Wall layers | Minimum / p01 / mean SJ | Acceptance |
+|---|---:|---:|---|---|---|---|
+| 1. Ribbed bracket, canonical linear intermediate | 82,099 | 84,648.025 | 0.43418 / 0 | Volume chord gate unreached | 0.05318 / 0.23151 / 0.48044 | Exterior triangle minimum 26.188° and maximum edge ratio 2.263. The volume fails quality. |
+| 2. Elbow, Hex8 | 9,808 | 167,816.181380 | 1 / 1 | 2 along the elbow and both tangents | 0.499571 / 0.499574 / 0.973248 | Canonical geometry passes. Rigid CAD broad-phase rejection described below. |
+| 3. Ported housing, Hex8 | 13,918 | 118,129.161526 | 1 / 1 | 4 in the thin ligament | 0.392107 / 0.593744 / 0.904974 | Original volume 118,195.015075. The radial port and imprinted keyway shoulder share the actual swept traces. |
+| 4. Ribbed casting | — | Original CAD 56,875.0137 | — | Whole-body audit unreached | — | The prescribed exterior patches clear surface recombination and surface quality in both frames. The inward cavity front still fails. |
+| 5. Conrod, canonical linear intermediate | 37,207 | 30,792.336394 | 0.439673 / 0 | 2 | 0.281679 / 0.324791 / 0.474345 | Distribution and thick-region hex requirements fail. |
+| 5. Conrod, rigid linear intermediate | 37,318 | 30,792.336392 | 0.437633 / 0 | 2 | 0.253322 / 0.317015 / 0.472847 | Same failures. |
+| 5. Conrod, canonical quadratic intermediate | 37,207 | 31,062.807087 | 0.444552 / 0 | 2 | 0.281679 / 0.324791 / 0.475363 | Curved trim and determinant checks pass. Distribution fails. |
+| 5. Conrod, rigid quadratic intermediate | 37,318 | 31,062.807087 | 0.442530 / 0 | 2 | 0.253322 / 0.317015 / 0.473899 | Minimum wedge Gauss determinant ratio 0.153852. Distribution fails. |
+| 6. Nine-part assembly, CalculiX | 20,712 | 135,322.235697 | 1 / 0.999087 | 2 in the gasket and both washers | 0.440521 / 0.440521 / 0.919863 | Four conformal/tied and shared/independent STEP combinations passed. |
+| 7. Clean / dirty clevis, CalculiX | 4,896 / 12,880 | 104,318.7592 / 104,292.7730 | 1 / 1 and 1 / 0.999861 | No prescribed stations | 0.707107 / 0.707107 / 0.987484 and 0.413352 / 0.417127 / 0.953223 | See the preceding comparison of the same swept meshes. The dirty OpenCourant mesh fails. |
+| 8A. Joggled shell, S4 / S8 | 1,946 each | 28,293.9518 / 28,280.7921 | All quads by area | Shell | 0.707107 / 0.707107 / 0.989470 and 0.707107 / 0.707107 / 0.989499 | Both CalculiX orders pass the two-grid response comparison. |
+
+The rigid elbow has exactly the same 9,808 hex corner sets as its canonical counterpart. Inverse motion matches all 14,828 nodes within 6.922 × 10⁻¹¹ mm. The original CAD audit rejects 27 singleton quads. The OCC bounding-box filter misses their nodes by up to 0.785988 mm. Direct projection onto the original bounded torus places all 27 within the existing 0.000003 mm tolerance. The product grade includes this failure.
+
+The ported housing has exactly matching corner sets in both frames. The maximum inverse-frame distance across its 17,598 nodes is 4.75734e−8 mm. Its port chart requires a common annular outlet and an open connection to the lumen. Intersecting swept ledges require another transition chart. On a separate rotated through-port tube the public tied API accepted both element orders. A blind stepped drill was excluded from the projecting-port classifier.
+
+The tied bracket and casting still exceed the surface edge ratio of 4. The conrod's explicit tied front cannot be made planar within its permitted displacement. The bracket's one-thread worker exceeded its 180 s limit before a thread comparison. Its practical size-gradation test stopped at solid quality before computing a median or p99 ratio.
+
+A separate whole-casting diagnostic joined 11,402 Hex8, 21,728 Wedge6 and 7,394 Tet4 cells. Canonical FE volume was 56,794.513760 mm³, hex+wedge fraction 0.972055 and hex fraction 0.662455. All canonical exterior facets had original CAD support. Minimum / p01 / weighted mean scaled Jacobian were 0.003748 / 0.134270 / 0.838347, and 917 tetrahedra fell below 0.20. The minimum rib-wall triangle angle was 16.476582°. In the rigid diagnostic, 908 tetrahedra fell below 0.20 and six exterior facets had unresolved trims. Both poses had 19 rib-wall triangles below 25°. The independent topology check on the canonical mesh found 11 tetrahedra bridging both opposing X-rib walls. Neither mesh qualified for a solver run.
+
+The explicit nine-part mesh now quadrangulates the full triangular gussets. It then reaches the edge-length gate. The exposed annulus at a shank has only 0.20 mm of radial space between the shank and the imprinted contact. For an exposed convex quad incident on the shank, an outward radial ray exits across an edge at distance at least the minimum edge length times the minimum corner sine. The limits give 0.60 × 0.40 = 0.24 mm. All of that annulus's vertices lie inside the 4.2 mm disk. The required radial space exceeds its width. In the dirty clevis, bounding the finite 0.10 mm quarter-cylinder and its cap with the full allowed 0.120001 mm deviation gives an end-trace diameter at most 0.407650 mm. The required minimum explicit edge is 0.45 mm. These runs retain the original CAD and gate values.
+
+An independent all-quad refinement of the clevis in both frames retained every body and produced 14,580 Hex8 cells with FE volume 104,292.772981 mm³. The reopened intermediates passed the original CAD and conformal topology checks. Their minimum edge was 0.141421356 mm and minimum scaled Jacobian 0.153679345. They also failed the surface-gradation gate. The product did not publish these intermediates for an explicit solve.
+
+### Native structural solves
+
+The Case 8A reference used 196,070 C3D10 elements and 309,931 nodes on grid 0 and 291,228 elements and 441,239 nodes on grid 1. Their maximum physical corner chords were 2.499999969 and 2.498929883 mm against 2.5 mm. The two solved grids changed by 0.033695% in displacement, 0.100774% in gauge stress and 0.012446% in the larger seat reaction difference. The finer grid gives load-weighted displacement (0.00104993619, 0.00000000626, −0.02413043994) mm and gauge stress 0.04671183763 MPa. The original S4 and S8 product tests reported `2 passed, 67 deselected in 1412.06s (0:23:32)`.
+
+| Case and solver | Displacement error | Gauge stress error | Largest per-support error | Force residual relative to applied load | Relative moment residual |
+|---|---:|---:|---:|---:|---:|
+| 8A, CalculiX 2.21 S4 | 1.739216% | 0.144689% | 0.266693% | 1.760385e−7 | 1.044874e−8 |
+| 8A, CalculiX 2.21 S8 | 1.249638% | 0.462139% | 0.052877% | 3.417589e−8 | 5.626185e−10 |
+| 2, OpenCourant 20261011 Hex8 | Reference unavailable | Reference unavailable | Reference unavailable | 1.621523e−6 | 1.245523e−6 |
+| 2, CalculiX 2.21 Hex8 | Reference unavailable | Reference unavailable | Reference unavailable | 8.236040e−8 | 1.207651e−8 |
+| 6, CalculiX 2.21 assembly | Reference unavailable | Reference unavailable | Reference unavailable | 6.482228e−9 | 5.260247e−9 |
+| 8A, OpenCourant 20261011 QEPH | Grade stopped at equilibrium | Grade stopped at equilibrium | Grade stopped at equilibrium | 5.486e−6 | 1.211872e−4 |
+
+The two shell seat errors were 0.266693% and 0.266683% for S4 and 0.052877% and 0.052875% for S8. On the assembly, the four computed axial support reactions were 2.502877047, 2.501773441, 2.497197467 and 2.498152098 N under the 10 N load. A per-bolt error needs a converged assembly reference.
+
+The elbow HEPH run used a smooth load ramp and damping during the constant-load hold. The engine terminated normally after 82,679 cycles. In the full-suite run the solver reported 12.74 s for Starter and 385.66 s for Engine, 398.40 s combined. A separate invocation took 994.070353 s of wall time. Maximum listing energy error was 0.4%, maximum hourglass/internal ratio 0, final-window maximum kinetic/internal ratio 1.248e−15 and listing mass error 0. The C3D10 reference with 997,365 cells and 1,425,528 nodes met the 2 mm chord cap. WSL killed CalculiX inside SPOOLES factorization after exhausting 7,780 MiB of RAM and 2,048 MiB of swap. The native DAT file was empty. The shell QEPH original-coordinate moment residual remains above 1e−4. A separate check using deformed nodal positions gave 4.87e−6. The two use different moment arms.
+
+The independently generated grid-0 solid references retain the original chord and geometry requirements. Minimum det is the Gmsh Bézier lower bound. The last column gives the worst min/max ratio at the four native Gauss points, evaluated on coordinates as written in the CalculiX deck.
+
+| Case | C3D10 elements | Nodes | Maximum physical chord (mm) | Minimum det | Minimum Gauss ratio |
+|---|---:|---:|---:|---:|---:|
+| 1. Bracket | 593,934 | 837,142 | 1.899966427 | 0.04446010 | 0.531325 |
+| 2. Elbow | 997,365 | 1,425,528 | 1.999997405 | 0.1235260 | 0.649759 |
+| 4. Casting | 357,786 | 536,060 | 1.885480816 | 0.00025145 | 0.456424 |
+| 6. Assembly | 828,977 | 1,172,261 | 1.999999979 | 0.05591688 | 0.803291 |
+
+The Case 1 reference was run alone on a healthy WSL instance. At grid 0 the CalculiX process reached a 7,491,468 KiB resident high-water mark. The final sample showed 2,084,352 KiB of process swap and zero free guest swap. CalculiX returned unsuccessfully during the static step and left an empty DAT. WSL responded to a fresh command afterward. The Case 4 reference publisher also ended at grid 0 with a nonzero native return and an empty DAT. WSL subsequently restarted. Only Case 8A of the five structural cases has two converged native response grids.
+
+During the combined run, the Case 6 reference reached zero available guest RAM and zero free swap. The process had a 7,498,664 KiB resident high-water mark and 2,084,736 KiB in swap. It left an empty DAT. The following S4 reference ended during its native run, and the S8 candidate failed at `wslpath`. WSL reported `Wsl/Service/E_UNEXPECTED` before returning Ubuntu to the stopped state. After Ubuntu started cleanly, the two original shell tests, using their separately validated native reference caches, reported `2 passed, 67 deselected in 126.64s (0:02:06)`. Both failures remain in the combined result above.
+
+A separate elbow sizing experiment embedded a body-centred lattice inside the same CAD boundary, retriangulated it and contracted admissible interior edges. It produced 388,597 C3D10 cells, 573,898 nodes, a 1.990669 mm maximum chord, a positive minimum Bézier determinant of 0.00133089, a minimum Gauss ratio of 0.323427 and an integrated volume of 167,375.670033 mm³. This smaller direct solve also exhausted WSL memory. The kernel recorded 7,521,840 KiB of anonymous RSS for the killed process. Its final memory-recovery interval overlapped a full-suite elbow candidate launch. The exact 1.35 MB candidate deck subsequently completed alone in 11.539478 s of reported CalculiX time and passed the native equilibrium grader. The smaller experimental reference produced no DAT response and was never published to the reference cache.
+
+The smallest physically qualified experimental elbow mesh had 353,942 C3D10 cells and 529,031 nodes, maximum chord 1.998078 mm and minimum determinant ratio 0.296120. It has no native response or two-grid convergence result.
+
+The original Case 2 CalculiX test was also repeated alone after the combined suite. The candidate passed its equilibrium checks, and the test stopped in the grid-0 reference solve with `1 failed in 467.62s (0:07:47)`.
+
+For the shell, using `Ismstr=1` gave relative moment residuals of 1.21267e−4 in original coordinates and 4.78599e−6 in current coordinates on the same final native frame. QEPH constructs its local axes from current positions even with the small-strain switch. The 3% displacement gate on the converged reference requires a transverse load-weighted displacement magnitude above 0.02340584 mm. Dividing by the 194.550765 mm reference load arm gives a lower bound of 1.20307e−4 for the original-coordinate moment of an exactly equilibrated current-configuration solution on this mesh. The solver input fixes translations, leaves rotations free and applies 10 N along the original global load axis. [OpenCourant QEPH implementation](https://github.com/OpenCourant/OpenCourant/blob/cb760c206e346eff12161a2268b134ef9d48a4ef/engine/source/elements/shell/coquez/czcorc.F#L147-L305) · [Shell property reference](https://2025.help.altair.com/2025/hwsolvers/rad/topics/solvers/rad/prop_type1_shell_starter_r.htm)
+
+### Assembly cold scale and thread determinism
+
+The cold-scale and thread-determinism tests both passed in the combined run. Each row below is a fresh invocation of the original cold worker on the same STEP at the same grid size. For each row, the complete ordered mesh digest matched its independently graded combined-run MSH, and the timed deck matched the mesh. An earlier standalone cold-scale test reported `1 passed in 649.86s (0:10:49)`. On the 20,712-cell assembly the 1/2/4-thread mesh digest was identical in three fresh processes in the combined run, SHA-256 `fcf00f7987b4ebeb21873fe06f255ebb2cfba17cc77fbc3384f23d09287fa589`.
+
+| Nominal h (mm) | Cells | Generation (s) | Writer (s) | Peak private commit (MiB) | Volume (mm³) | Hex fraction | Minimum / p01 / mean SJ |
+|---:|---:|---:|---:|---:|---:|---:|---|
+| 1.013472052 | 141,334 | 4.693849 | 1.057448 | 346.957031 | 135,324.344447 | 0.999720881 | 0.513433 / 0.731591 / 0.978814 |
+| 0.756370104 | 328,524 | 10.701268 | 2.241907 | 695.347656 | 135,324.725563 | 0.999800104 | 0.656179 / 0.732231 / 0.981551 |
+| 0.629091837 | 569,205 | 17.930352 | 3.922154 | 1,146.824219 | 135,324.829042 | 0.999824297 | 0.656179 / 0.730651 / 0.984312 |
+
+The high/low cell ratio was 4.027375 and the generation-time ratio was 3.819968. The gasket had two, two and three layers respectively. Both washers had two layers on each grid. The ribbed bracket has no qualifying cold-scale pair.
+
+On the fixed implementation the first bracket scale worker returned a cavity-triangle angle below 25°. It produced neither a timed export nor an accepted cell count for the size and time ratio.
+
+### Changed files
+
+All adapter modules below are under `src/caelab_prep/adapters/mesher_v3/`.
+
+| Work | Created | Modified |
+|---|---|---|
+| CAD sections, trims and sweep | `annular_slabs.py`, `cusp_seeds.py`, `ledge_sweep.py`, `offset_sections.py`, `port_patch.py`, `ported_ledge.py`, `ported_sections.py`, `ported_sweep.py`, `prism_caps.py`, `trace_smooth.py`, `trim_quality.py` | `decompose.py`, `pipe_skin.py`, `pipeline.py`, `planar_sections.py`, `residual_surface.py`, `section_stack.py`, `stack_skin.py`, `surface_quad.py`, `sweep.py` |
+| Wall layers and order elevation | `front_opt.py`, `trim_sag.py`, `wall_front.py`, `wall_refine.py` | `boundary_layer.py`, `order2.py` |
+| Solver output | — | `native_export.py` |
+| Reference sizing and regression controls | `tests/test_mesher_v3_rib_prism.py`, `tests/test_mesher_v3_wall_refinement.py` | `tests/mesher_v3_fixtures.py` |
+| Status and usage | — | `CURRENT_STATE.md`, `README.md`, `docs/usage.md`, this ADR |
