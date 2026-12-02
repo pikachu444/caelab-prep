@@ -15,14 +15,14 @@ def _cell_edge_lengths_and_neighbors(mesh: referee.Mesh) -> tuple[np.ndarray, fl
     min_edges = []
     mean_edges = []
     for blk in mesh.blocks:
-        if blk.dim != 3 or not len(blk.conn):
+        if blk.kind not in (4, 11, 5, 17, 6, 18) or not len(blk.conn):
             continue
         pts = mesh.xyz[blk.conn]
-        if blk.type in (4, 11):
+        if blk.kind in (4, 11):
             pairs = ((0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3))
-        elif blk.type in (5, 17):
+        elif blk.kind in (5, 17):
             pairs = ((0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7))
-        elif blk.type in (6, 18):
+        elif blk.kind in (6, 18):
             pairs = ((0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3), (0, 3), (1, 4), (2, 5))
         else:
             continue
@@ -58,21 +58,21 @@ def _signed_tet_vol(pts: np.ndarray, a: int, b: int, c: int, d: int) -> np.ndarr
 
 def _approx_block_volumes(xyz: np.ndarray, blk: referee.CellBlock) -> np.ndarray:
     pts = xyz[blk.conn]
-    if blk.type in (4, 11):
+    if blk.kind in (4, 11):
         return np.abs(_signed_tet_vol(pts, 0, 1, 2, 3))
-    if blk.type in (6, 18):
+    if blk.kind in (6, 18):
         return (
             np.abs(_signed_tet_vol(pts, 0, 1, 2, 3))
             + np.abs(_signed_tet_vol(pts, 1, 2, 4, 3))
             + np.abs(_signed_tet_vol(pts, 2, 4, 5, 3))
         )
-    if blk.type in (5, 17):
+    if blk.kind in (5, 17):
         tets = (
             (0, 1, 3, 4), (1, 2, 3, 6), (4, 5, 6, 1),
             (4, 6, 7, 3), (1, 3, 4, 6),
         )
         return sum(np.abs(_signed_tet_vol(pts, *t)) for t in tets)
-    raise AssertionError(f"Unsupported solid element type {blk.type}")
+    raise AssertionError(f"Unsupported solid element type {blk.kind}")
 
 
 def test_mesh_v3_size_gradation_smoothness(tmp_path):
@@ -88,7 +88,7 @@ def test_mesh_v3_size_gradation_smoothness(tmp_path):
     pairs = referee.face_adjacency(mesh)
     cell_sizes = []
     for blk in mesh.blocks:
-        if blk.dim != 3 or not len(blk.conn):
+        if blk.kind not in (4, 11, 5, 17, 6, 18) or not len(blk.conn):
             continue
         vol = _approx_block_volumes(mesh.xyz, blk)
         cell_sizes.append(np.cbrt(np.maximum(vol, 1e-18)))
