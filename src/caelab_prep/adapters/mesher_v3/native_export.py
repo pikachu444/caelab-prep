@@ -7,15 +7,20 @@ constraint, loading and output cards in N, mm, Mg and seconds.
 from __future__ import annotations
 
 import os
+from collections import Counter, defaultdict
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import isfinite, pi, sqrt
 from numbers import Integral
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import UUID, uuid4, uuid5
 
 import numpy as np
 
+from ...application.mesh_candidates import (
+    PHYSICAL_FAMILIES, CellInventory, MeshNode, MeshPart, NativeMesh, PhysicalMeshCell, TieSurface,
+)
 from ...cae_core.errors import PrepError
 from ...radioss import modeling as rad
 
@@ -45,10 +50,12 @@ _EDGES = {
 _HEX_FACES = ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7))
 
 
-@dataclass(frozen=True)
-class TieSurface:
-    slave_node_tags: tuple[int, ...]
-    master_element_sides: tuple[tuple[int, int], ...]
+# CCX input slots in neutral Gmsh order. Corners and shell midsides already agree.
+_NEUTRAL_SLOTS = {
+    11: (0, 1, 2, 3, 4, 5, 6, 7, 9, 8),
+    17: (0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 16, 9, 17, 10, 18, 19, 12, 15, 13, 14),
+    18: (0, 1, 2, 3, 4, 5, 6, 8, 12, 7, 13, 14, 9, 11, 10),
+}
 
 
 @dataclass(frozen=True)
@@ -174,6 +181,77 @@ class MeshResult:
     cad_volume: float | None
     mesh_volume: float | None
     min_scaled_jacobian: float | None
+    _identity: UUID = field(default_factory=uuid4, repr=False, compare=False)
+
+    def to_native_mesh(self, *, length_unit=None) -> NativeMesh:
+        """Snapshot the published physical mesh in the neutral DTO's Gmsh ordering."""
+        if length_unit not in (None, "mm"):
+            raise PrepError("unit_mismatch", "V3 STEP coordinates are in mm.")
+        tags, points = np.asarray(self.node_tags), np.asarray(self.xyz)
+        if (tags.ndim != 1 or tags.dtype.kind not in "iu" or not len(tags) or
+                np.any(tags <= 0) or points.shape != (len(tags), 3) or
+                points.dtype.kind not in "fiu" or not np.isfinite(points).all()):
+            raise PrepError("invalid_candidate", "V3 requires positive node IDs and finite 3D coordinates.")
+        nodes = tuple(MeshNode(int(tag), tuple(map(float, point))) for tag, point in zip(tags, points))
+        node_ids = {node.id for node in nodes}
+        if len(node_ids) != len(nodes):
+            raise PrepError("invalid_candidate", "Duplicate node IDs in the V3 result.")
+        part_ids = {}
+        members = defaultdict(list)
+        counts = Counter()
+        element_types = {}
+        used = set()
+        cells = []
+        for block in self.blocks:
+            if not isinstance(block.kind, Integral) or block.kind not in PHYSICAL_FAMILIES:
+                raise PrepError("solver_element_unsupported", f"Unsupported V3 element type {block.kind}.")
+            family = PHYSICAL_FAMILIES[block.kind]
+            ids, connectivity = np.asarray(block.tags), np.asarray(block.nodes)
+            if (ids.ndim != 1 or not len(ids) or ids.dtype.kind not in "iu" or np.any(ids <= 0)
+                    or connectivity.shape != (len(ids), family.width) or connectivity.dtype.kind not in "iu"
+                    or isinstance(block.part, bool) or not isinstance(block.part, Integral) or block.part <= 0):
+                raise PrepError("invalid_candidate", "Invalid V3 element IDs, part or connectivity table.")
+            key = (family.dimension, int(block.part))
+            if key not in part_ids:
+                part_ids[key] = str(uuid5(self._identity, f"{family.dimension}:{block.part}"))
+            if block.kind in _NEUTRAL_SLOTS:
+                connectivity = connectivity[:, _NEUTRAL_SLOTS[block.kind]]
+            for tag, row in zip(ids, connectivity):
+                eid, conn = int(tag), tuple(map(int, row))
+                if eid in element_types or len(set(conn)) != family.width or not node_ids.issuperset(conn):
+                    raise PrepError("invalid_candidate", "Duplicate V3 element ID or invalid node references.",
+                                    {"element_id": eid})
+                element_types[eid] = block.kind
+                used.update(conn)
+                members[key].append(eid)
+                cells.append(PhysicalMeshCell(eid, family.dimension, int(block.kind), family.gmsh_name,
+                                              family.order, conn, part_ids[key]))
+            counts[(family.dimension, int(block.kind), family.gmsh_name, family.order)] += len(ids)
+        if not cells:
+            raise PrepError("empty_mesh", "The V3 result contains no physical elements.")
+        if self.parts and {p.original_entity for p in self.parts} != {tag for _, tag in members}:
+            raise PrepError("invalid_candidate", "V3 part declarations disagree with element ownership.")
+        parts = tuple(MeshPart(part_ids[key], key[0], key[1], f"Part_{key[1]}", tuple(ids))
+                      for key, ids in members.items())
+        inventory = tuple(CellInventory(dim, typ, name, order, count, "solid" if dim == 3 else "shell", True)
+                          for (dim, typ, name, order), count in sorted(counts.items()))
+        ties = []
+        for tie in self.ties:
+            slaves, masters = tie.slave_node_tags, tie.master_element_sides
+            if not len(slaves) or not len(masters) or not used.issuperset(slaves):
+                raise PrepError("invalid_candidate", "A V3 tie has empty sides or missing secondary nodes.")
+            if not all(isinstance(n, Integral) and not isinstance(n, bool) for n in slaves):
+                raise PrepError("invalid_candidate", "V3 tie node tags must be integers.")
+            if any(not isinstance(i, Integral) or isinstance(i, bool) for pair in masters for i in pair):
+                raise PrepError("invalid_candidate", "V3 tie element tags and side numbers must be integers.")
+            if any(len(pair) != 2 or element_types.get(pair[0]) not in (5, 17)
+                   or not 1 <= pair[1] <= 6 for pair in masters):
+                raise PrepError("invalid_candidate", "A V3 tie references missing nodes or invalid brick sides.")
+            ties.append(TieSurface(tuple(map(int, slaves)), tuple((int(e), int(s)) for e, s in masters)))
+        return NativeMesh(nodes, tuple(cells), parts, "mm", None, str(self._identity),
+                          max(p.dimension for p in parts), inventory, 0,
+                          tuple(node.id for node in nodes if node.id not in used), (),
+                          source_kind="mesher_v3", ties=tuple(ties))
 
     @property
     def interface_policy(self):

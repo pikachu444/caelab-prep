@@ -449,7 +449,6 @@ def mesh_rectangular_panels(gmsh, faces, h):
 
 
 def full_quad_skin(gmsh, h, *, triangular_caps=False):
-    from .quality_audit import quality_error
     from .residual_surface import seed_charts
 
     protected = seed_charts(gmsh, h, triangular_caps=triangular_caps)
@@ -463,8 +462,11 @@ def full_quad_skin(gmsh, h, *, triangular_caps=False):
     gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
     gmsh.model.mesh.generate(2)
     for _, surface in gmsh.model.getEntities(2):
-        if list(gmsh.model.mesh.getElementTypes(2, surface)) != [3]:
-            raise quality_error(
-                "Full-quad meshing did not cover the entire CAD patch", surface=surface
+        kinds = set(map(int, gmsh.model.mesh.getElementTypes(2, surface)))
+        allowed = {2, 3} if triangular_caps else {3}
+        if not kinds or not kinds <= allowed:
+            raise PrepError(
+                "incomplete_quad_surface", "The CAD patch has an incomplete sweep footprint.",
+                {"surface": surface, "element_types": sorted(kinds)},
             )
     return protected

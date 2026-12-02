@@ -249,6 +249,11 @@ def mesh_sections(gmsh, faces, h, *, edge_intervals=None):
     counts = seeds.solve()
     if any(counts[e] != count for e, count in explicit.items()):
         raise PrepError("incompatible_edge_seeds", "Section constraints conflict with an explicit seed.")
+    for f in faces:
+        loops = model.occ.getCurveLoops(f)[1]
+        if sum(counts[abs(int(e))] for ring in loops for e in ring) % 2:
+            raise PrepError("incomplete_quad_surface", "A section has an odd total boundary seed count.",
+                            {"surface": f})
     for e, count in counts.items():
         if e in edges:
             mesh.setTransfiniteCurve(e, count + 1)
@@ -297,7 +302,17 @@ def mesh_sections(gmsh, faces, h, *, edge_intervals=None):
         ids, xyz = point_table(gmsh)
     for f in faces:
         if list(mesh.getElementTypes(2, f)) != [3]:
-            raise PrepError("incomplete_quad_section", f"Planar section {f} has incomplete quadrilaterals.")
+            # Remesh only the face interior. The adjacent sections keep their
+            # shared rim and any prescribed seeds.
+            curves = model.getBoundary([(2, f)], oriented=False)
+            if all(counts[e] % 2 == 0 for _, e in curves):
+                from .residual_surface import _mesh_trim_chart
+
+                mesh.clear([(2, f)])
+                _mesh_trim_chart(gmsh, f, h)
+            if list(mesh.getElementTypes(2, f)) != [3]:
+                raise PrepError("incomplete_quad_surface", "The planar section still contains triangles.",
+                                {"surface": f})
         tags, nodes = mesh.getElementsByType(3, f)
         quads = nodes.reshape(-1, 4)
         if f in trimmed:

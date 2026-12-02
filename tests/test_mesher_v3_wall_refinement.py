@@ -4,6 +4,43 @@ import numpy as np
 import pytest
 
 
+def test_nested_skin_uses_material_side_when_one_trim_probe_is_ambiguous(monkeypatch):
+    import gmsh
+
+    from caelab_prep.adapters.mesher_v3.boundary_layer import _surface_rows
+
+    gmsh.initialize([], readConfigFiles=False)
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        model = gmsh.model
+        model.add("enclosed-void")
+        skin = model.occ.addBox(-2, -2, -2, 4, 4, 4)
+        pocket = model.occ.addBox(-1, -1, -1, 2, 2, 2)
+        volumes, _ = model.occ.cut([(3, skin)], [(3, pocket)])
+        model.occ.synchronize()
+        model.mesh.generate(2)
+        surface = model.getEntities(2)[0][1]
+        elements, _ = model.mesh.getElementsByType(2, surface)
+        model.mesh.reverseElements(elements[::2])
+        classify = model.isInside
+
+        def near_ambiguous_trim(dim, tag, points, **kwargs):
+            if dim == 3 and abs(points[0] + 2.) < .05:
+                return 0
+            return classify(dim, tag, points, **kwargs)
+
+        monkeypatch.setattr(model, "isInside", near_ambiguous_trim)
+        _, xyz, faces = _surface_rows(gmsh, volumes[0][1], 3, .8)
+        points = xyz[faces]
+        pocket = np.abs(points).max(axis=(1, 2)) < 1.5
+        a, b, c = points.transpose(1, 0, 2)
+        signed = np.einsum("ij,ij->i", a, np.cross(b, c)) / 6
+        assert signed[~pocket].sum() == pytest.approx(64.)
+        assert signed[pocket].sum() == pytest.approx(-8.)
+    finally:
+        gmsh.finalize()
+
+
 def test_quadratic_trim_retains_incident_cylinder_sag():
     import gmsh
 

@@ -37,19 +37,25 @@ def triangulate_cad_caps(gmsh, surfaces):
     tags, xyz = point_table(gmsh)
     mesh = gmsh.model.mesh
     for surface in sorted(surfaces):
-        ids, nodes = mesh.getElementsByType(3,surface)
-        if len(ids):
-            faces = point_indices(tags,nodes.reshape(-1,4))
-            triangles = _triangulate(xyz,faces)
-            trims = set()
-            for _,curve in gmsh.model.getBoundary([(2,surface)],oriented=False):
-                ends = mesh.getElementsByType(1,curve)[1].reshape(-1,2)
-                trims.update(map(tuple,np.sort(point_indices(tags,ends),axis=1)))
-            triangles = _improve_triangles(xyz,triangles,trims)
-            _relax_cap(gmsh,surface,xyz,tags,triangles)
-            triangles = _improve_triangles(xyz,triangles,trims)
-            mesh.removeElements(2,surface,ids)
-            mesh.addElementsByType(surface,2,[],tags[triangles].ravel())
+        quad_ids, quad_nodes = mesh.getElementsByType(3, surface)
+        tri_ids, tri_nodes = mesh.getElementsByType(2, surface)
+        triangles = point_indices(tags, tri_nodes.reshape(-1, 3))
+        if len(quad_ids):
+            faces = point_indices(tags, quad_nodes.reshape(-1, 4))
+            triangles = np.vstack((triangles, _triangulate(xyz, faces)))
+        if not len(triangles):
+            continue
+        # Relax shared nodes against their complete star, including triangles
+        # left by recombination on the same CAD face.
+        trims = set()
+        for _, curve in gmsh.model.getBoundary([(2, surface)], oriented=False):
+            ends = mesh.getElementsByType(1, curve)[1].reshape(-1, 2)
+            trims.update(map(tuple, np.sort(point_indices(tags, ends), axis=1)))
+        triangles = _improve_triangles(xyz, triangles, trims)
+        _relax_cap(gmsh, surface, xyz, tags, triangles)
+        triangles = _improve_triangles(xyz, triangles, trims)
+        mesh.removeElements(2, surface, np.concatenate((quad_ids, tri_ids)))
+        mesh.addElementsByType(surface, 2, [], tags[triangles].ravel())
 
 
 def _triangle_measure(points):
@@ -157,9 +163,11 @@ def _relax_cap(gmsh,surface,xyz,tags,triangles):
 
 
 def _surface_rows(gmsh, volume, width, size):
+    from .shell_orientation import orient_shell
+
     tags, xyz = point_table(gmsh)
     model = gmsh.model
-    faces = []
+    faces, surfaces = [], []
     for _, surface in model.getBoundary([(3, volume)], combined=False, oriented=False):
         kinds, _, nodes = model.mesh.getElements(2, surface)
         expected = 2 if width == 3 else 3
@@ -167,30 +175,15 @@ def _surface_rows(gmsh, volume, width, size):
             raise quality_error("Residual wall footprint is incompatible with interface policy",
                                 volume=volume, surface=surface, kinds=list(map(int, kinds)))
         rows = np.asarray(nodes[0]).reshape(-1, width)
-        sample = xyz[point_indices(tags, rows[0])]
-        foot, uv = model.getClosestPoint(2, surface, sample.mean(0))
-        normal = np.asarray(model.getNormal(surface, uv))
-        delta = max(1e-7, 1e-5 * min(size, np.linalg.norm(sample[1]-sample[0])))
-        positive = model.isInside(3, volume, foot + delta * normal)
-        negative = model.isInside(3, volume, foot - delta * normal)
-        if positive == negative:
-            raise quality_error("Cannot orient residual surface against its CAD material",
-                                volume=volume, surface=surface)
-        area = np.cross(sample[1]-sample[0], sample[-1]-sample[0])
-        if np.dot(area, normal) * (negative-positive) < 0:
-            rows = rows[:, ::-1]
         faces.append(rows)
+        surfaces.append(np.full(len(rows), surface))
     if not faces:
         raise quality_error("Residual volume has no exterior facets")
     node_tags, indices = np.unique(np.concatenate(faces), return_inverse=True)
     local = indices.reshape(-1, width)
-    edges = np.stack((local, np.roll(local, -1, axis=1)), axis=2).reshape(-1, 2)
-    unordered = np.sort(edges, axis=1)
-    _, inverse, count = np.unique(unordered, axis=0, return_inverse=True, return_counts=True)
-    signed = np.bincount(inverse.ravel(), np.sign(edges[:,1] - edges[:,0]))
-    if np.any(count != 2) or np.any(signed != 0):
-        raise quality_error("Residual shell is open or inconsistently oriented", volume=volume)
-    return node_tags, xyz[point_indices(tags, node_tags)], local
+    points = xyz[point_indices(tags, node_tags)]
+    orient_shell(model, volume, points, local, np.concatenate(surfaces), size)
+    return node_tags, points, local
 
 
 def _wall_direction(xyz, faces):
@@ -265,21 +258,9 @@ _WEDGE_CORNERS = tuple(_corner_frames(np.array([
 
 def _failed_wall_columns(outer, inner):
     """Check inner angles and both actual three-dimensional wedge stations."""
-    edges = np.roll(inner, -1, axis=1) - inner
-    lengths = np.linalg.norm(edges, axis=2)
-    unit = edges / lengths[:,:,None]
-    angles = (-unit * np.roll(unit,1,axis=1)).sum(2)
-    bad = ((angles.max(1) > np.cos(np.deg2rad(25.))) |
-           (lengths.max(1) > 4*lengths.min(1)))
-    middle = .5*(outer + inner)
-    for low, high in ((inner,middle),(middle,outer)):
-        wedge = np.concatenate((low,high), axis=1)
-        for corner, neighbors in _WEDGE_CORNERS:
-            directions = wedge[:,neighbors] - wedge[:,corner,None,:]
-            directions /= np.linalg.norm(directions, axis=2)[:,:,None]
-            det = np.linalg.det(directions)
-            bad |= ~np.isfinite(det) | (det < .20)
-    return bad
+    from .wall_front import column_merit
+
+    return column_merit(outer, inner, _WEDGE_CORNERS) < 1.
 
 
 def _opposing_vertices(points, faces, inward, distance, failed, tolerance):

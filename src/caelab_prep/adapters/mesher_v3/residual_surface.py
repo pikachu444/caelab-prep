@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import numpy as np
 
+from ...cae_core.errors import PrepError
 from .quality_audit import quality_error
 from .interfaces import SeedConstraints
 
@@ -24,8 +25,11 @@ def seed_charts(gmsh, h, *, triangular_caps=False):
     edges = {tag: set(map(int, model.getAdjacencies(1,tag)[1])) for _,tag in model.getEntities(1)}
     divisions = SeedConstraints()
     use_trim_charts = _use_trim_charts(model)
-    profiles = _trim_size_profiles(model, h) if use_trim_charts else {}
+    # Shared short steps constrain their adjoining faces even on a solid
+    # having no periodic CAD supports.
+    profiles = _trim_size_profiles(model, h)
     cusp_edges = fit_cusp_seeds(model, h, profiles) if use_trim_charts else set()
+    structured = set()
     for tag in edges:
         length = model.occ.getMass(1,tag)
         if length == 0:
@@ -57,10 +61,13 @@ def seed_charts(gmsh, h, *, triangular_caps=False):
                 divisions.equal(a,b)
         if cusp_edges.isdisjoint(ring):
             model.mesh.setTransfiniteSurface(face)
+            structured.add(face)
         model.mesh.setRecombine(2,face)
     for edge, cells in divisions.solve().items():
         model.mesh.setTransfiniteCurve(edge, cells+1)
-    if use_trim_charts:
+    free_faces = [face for _, face in model.getEntities(2)
+                  if use_trim_charts or face not in structured]
+    if profiles or free_faces:
         model.mesh.generate(1)
         protected = []
         for edge,(parameter,density) in profiles.items():
@@ -77,7 +84,7 @@ def seed_charts(gmsh, h, *, triangular_caps=False):
             coords = model.getValue(1,edge,u).reshape(-1,3)
             for n,param,point in zip(ids,u,coords,strict=True):
                 model.mesh.setNode(int(n),point,[param])
-        for _,face in model.getEntities(2):
+        for face in free_faces:
             _mesh_trim_chart(gmsh, face, h, triangular_caps=triangular_caps)
         gmsh.option.setNumber("Mesh.MeshOnlyEmpty", 1)
         return tuple(protected)
@@ -467,9 +474,11 @@ def _mesh_trim_chart(gmsh, face, h, *, triangular_caps=False):
                 mesh.removeSizeCallback()
                 gmsh.option.setNumber("Mesh.MeshSizeMin",original_min)
         kinds,_,table = mesh.getElements(2,surface)
-        if list(kinds) != [3]:
-            raise quality_error("Trim chart did not produce a complete quadrilateral footprint",surface=face)
-        quads = table[0].reshape(-1,4)
+        kinds = list(map(int, kinds))
+        if kinds != [3] and not (triangular_caps and kinds and set(kinds) <= {2, 3}):
+            raise PrepError("incomplete_quad_surface",
+                            "The prescribed trim could not be covered by quadrilaterals.",
+                            {"surface": face, "element_types": kinds})
         tags,xyz,_ = mesh.getNodes(returnParametricCoord=False)
         order = np.argsort(tags)
         tags = tags[order]
@@ -483,19 +492,24 @@ def _mesh_trim_chart(gmsh, face, h, *, triangular_caps=False):
                 idx = np.searchsorted(tags,ids[0])
                 rim[idx] = source_tag
                 chart[idx] = exact
-        indices = np.searchsorted(tags,quads)
-        used, compact = np.unique(indices,return_inverse=True)
-        compact = compact.reshape(-1,4)
-        a,b,c = chart[indices[0,:3]]
-        if (b[0]-a[0])*(c[1]-a[1]) < (b[1]-a[1])*(c[0]-a[0]):
-            compact = compact[:,::-1]
-        chart, indices, rim = fit_trim_band(chart[used], compact, rim[used])
+        used = np.unique(np.searchsorted(tags, np.concatenate(table)))
+        chart, rim = chart[used], rim[used]
+        patches = {}
+        for kind, nodes in zip(kinds, table, strict=True):
+            cells = np.searchsorted(tags[used], nodes).reshape(-1, 3 if kind == 2 else 4)
+            a,b,c = chart[cells[0,:3]]
+            if (b[0]-a[0])*(c[1]-a[1]) < (b[1]-a[1])*(c[0]-a[0]):
+                cells = cells[:,::-1]
+            patches[kind] = cells
+        if kinds == [3]:
+            chart, patches[3], rim = fit_trim_band(chart, patches[3], rim)
         interior = np.flatnonzero(rim == 0)
     finally:
         model.remove()
         model.setCurrent(parent)
 
-    fit_on_cad(chart, indices, rim, inverse, triangles=triangular_caps)
+    if kinds == [3]:
+        fit_on_cad(chart, patches[3], rim, inverse, triangles=triangular_caps)
     coords,params = inverse(chart[interior])
     inside = model.isInside(2,face,params.ravel(),parametric=True) if len(params) else 0
     if inside != len(params):
@@ -507,9 +521,9 @@ def _mesh_trim_chart(gmsh, face, h, *, triangular_caps=False):
         model.mesh.addNodes(2,face,node_ids,coords.ravel(),params.ravel())
         rim[interior] = node_ids
     # Plane-parameter orientation may differ from the original OCC face.
-    probe = chart[indices[0]]
-    world,uv = inverse(probe)
-    normal = model.getNormal(face,uv.mean(0))
-    if np.dot(np.cross(world[1]-world[0],world[3]-world[0]),normal) < 0:
-        indices = indices[:,::-1]
-    model.mesh.addElementsByType(face,3,[],rim[indices].ravel())
+    for kind, cells in patches.items():
+        world, uv = inverse(chart[cells[0]])
+        normal = model.getNormal(face, uv.mean(0))
+        if np.dot(np.cross(world[1]-world[0], world[-1]-world[0]), normal) < 0:
+            cells = cells[:,::-1]
+        model.mesh.addElementsByType(face, kind, [], rim[cells].ravel())

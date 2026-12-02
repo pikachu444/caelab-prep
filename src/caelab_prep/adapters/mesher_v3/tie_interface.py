@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 import numpy as np
 
+from caelab_prep.cae_core.errors import PrepError
+
 from .quality_audit import quality_error
 
 
@@ -24,23 +26,31 @@ def _plane_constraints(nodes, quads):
 def planarize(nodes, quads, motion_limit):
     """Project the shared vertices onto the simultaneous volume constraints.
 
-    Each quad contributes a scalar oriented tetrahedral volume. The
-    minimum-norm Newton correction solves J Jᵀ u = -v without a dense matrix.
+    Each quad contributes a scalar oriented tetrahedral volume.
+    The Newton step minimizes motion relative to each column's allowable
+    displacement. Each backtracked trial stays within its original wall budget.
     """
     original = np.asarray(nodes, dtype=float)
     points = original.copy()
-    for _ in range(16):
+    limits = np.broadcast_to(np.asarray(motion_limit, dtype=float), (len(points),))
+    if np.any(limits < 0) or not np.isfinite(limits).all():
+        raise quality_error("Invalid tie master displacement budget")
+    mobility = (limits / max(float(limits.max()), np.finfo(float).tiny)) ** 2
+    indices = quads.ravel()
+    for _ in range(32):
         residual, jac = _plane_constraints(points, quads)
         if np.abs(residual).max() <= 8e-13:
             return points
-        indices = quads.ravel()
 
         def transpose(dual):
             values = (jac * dual[:, None, None]).reshape(-1, 3)
             return np.stack([np.bincount(indices, values[:, j], minlength=len(points))
-                             for j in range(3)], axis=1)
+                             for j in range(3)], axis=1) * mobility[:, None]
 
-        diagonal = (jac * jac).sum((1, 2))
+        diagonal = ((jac * jac).sum(2) * mobility[quads]).sum(1)
+        if np.any((diagonal == 0) & (np.abs(residual) > 8e-13)):
+            break
+        diagonal = np.where(diagonal > 0, diagonal, 1.)
         error = -residual.copy()
         dual = np.zeros_like(error)
         direction = error / diagonal
@@ -60,11 +70,23 @@ def planarize(nodes, quads, motion_limit):
             direction = preconditioned + (next_rr / rr) * direction
             rr = next_rr
         delta = transpose(dual)
-        for scale in (1., .5, .25, .125):
-            trial = points + scale * delta
-            if np.any(np.linalg.norm(trial-original, axis=1) > motion_limit):
+        for backtrack in range(12):
+            displacement = (points - original) + (0.5 ** backtrack) * delta
+            distance = np.linalg.norm(displacement, axis=1)
+            # An exhausted thin column can stop locally while adjacent columns
+            # continue flattening their shared patch.
+            scale = np.ones_like(distance)
+            outside = distance > limits
+            scale[outside] = limits[outside] / distance[outside]
+            trial = original + scale[:, None] * displacement
+            try:
+                candidate, _ = _plane_constraints(trial, quads)
+            except PrepError:
                 continue
-            if np.abs(_plane_constraints(trial, quads)[0]).max() < np.abs(residual).max():
+            warp = np.max(np.abs(candidate))
+            if warp <= 8e-13:
+                return trial
+            if warp < np.max(np.abs(residual)):
                 points = trial
                 break
         else:
@@ -137,7 +159,6 @@ def detach_sweep_contact(gmsh, zones):
 def _junction_roles(surfaces):
     """Orient complete CAD faces so each independent secondary node has one primary."""
     from collections import defaultdict
-    from caelab_prep.cae_core.errors import PrepError
 
     incident = defaultdict(list)
     neighbors = defaultdict(set)

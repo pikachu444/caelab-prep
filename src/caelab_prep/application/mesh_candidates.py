@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from typing import NamedTuple
 from uuid import UUID
 
 from ..cae_core.errors import PrepError
@@ -59,6 +60,48 @@ class MeshCell:
         return {(2, 2, 1, 3): "triangle3", (3, 4, 1, 4): "tetra4",
                 (2, 9, 2, 6): "triangle6", (3, 11, 2, 10): "tetra10"}.get(
             (self.dimension, self.element_type, self.order, len(self.node_ids)))
+
+
+class PhysicalFamily(NamedTuple):
+    kind: str
+    gmsh_name: str
+    dimension: int
+    order: int
+    width: int
+
+
+PHYSICAL_FAMILIES = {
+    2: PhysicalFamily("triangle3", "Triangle 3", 2, 1, 3),
+    3: PhysicalFamily("quad", "Quadrilateral 4", 2, 1, 4),
+    4: PhysicalFamily("tetra4", "Tetrahedron 4", 3, 1, 4),
+    5: PhysicalFamily("hexahedron", "Hexahedron 8", 3, 1, 8),
+    6: PhysicalFamily("wedge6", "Prism 6", 3, 1, 6),
+    9: PhysicalFamily("triangle6", "Triangle 6", 2, 2, 6),
+    11: PhysicalFamily("tetra10", "Tetrahedron 10", 3, 2, 10),
+    16: PhysicalFamily("quad8", "Quadrilateral 8", 2, 2, 8),
+    17: PhysicalFamily("hex20", "Hexahedron 20", 3, 2, 20),
+    18: PhysicalFamily("wedge15", "Prism 15", 3, 2, 15),
+}
+
+
+@dataclass(frozen=True)
+class PhysicalMeshCell(MeshCell):
+    """A published physical cell, including families outside the legacy importer profile."""
+
+    @property
+    def kind(self):
+        family = PHYSICAL_FAMILIES.get(self.element_type)
+        if family and (self.dimension, self.order, len(self.node_ids)) == (family.dimension, family.order, family.width):
+            return family.kind
+        return None
+
+
+@dataclass(frozen=True)
+class TieSurface:
+    """Public secondary node IDs and (master element ID, one-based CCX side)."""
+
+    slave_node_tags: tuple[int, ...]
+    master_element_sides: tuple[tuple[int, int], ...]
 
 
 @dataclass(frozen=True)
@@ -147,6 +190,7 @@ class NativeMesh:
     assets: tuple[AssetDigest, ...]
     source_kind: str = "cad_gmsh"
     groups: tuple[MeshGroup, ...] = ()
+    ties: tuple[TieSurface, ...] = ()
 
 
 @dataclass(frozen=True)

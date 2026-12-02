@@ -127,12 +127,31 @@ def bl_advance(origins, directions, requested, clearance, fraction=.45):
 
 
 def quad_smooth(uv, quads, fixed, iterations=5):
-    """Minimize local Winslow distortion in a counterclockwise chart."""
+    """Smooth a consistently wound quad chart, preserving its input topology."""
+    from caelab_prep.cae_core.errors import PrepError
+
     chart = _array(uv, 2, 2)
     faces = _array(quads, 2, 4, dtype=np.int64)
     locked = _array(fixed, 1, dtype=np.uint8)
     result = np.empty_like(chart)
-    _check("quad_smooth", chart, faces, locked, _iterations(iterations), result)
+    steps = _iterations(iterations)
+    status = _call("quad_smooth", chart, faces, locked, steps, result)
+    if status == 7:
+        # A mirrored CAD parametrization is valid. The native energy expects
+        # positive corner determinants, so reverse the temporary stencil only.
+        corners = chart[faces]
+        forward = np.roll(corners, -1, axis=1) - corners
+        backward = np.roll(corners, 1, axis=1) - corners
+        turns = forward[..., 0] * backward[..., 1] - forward[..., 1] * backward[..., 0]
+        if np.all(turns < 0):
+            reversed_faces = np.ascontiguousarray(faces[:, ::-1])
+            status = _call("quad_smooth", chart, reversed_faces, locked, steps, result)
+        if status == 7:
+            raise PrepError("degenerate_quad_patch",
+                            "Quad smoothing requires a consistently oriented, nondegenerate manifold chart.",
+                            {"faces": len(faces), "kernel_status": status})
+    if status:
+        raise KernelError("quad_smooth", status)
     return result
 
 

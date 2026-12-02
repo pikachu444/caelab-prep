@@ -1593,7 +1593,9 @@ def _cad_surfaces(gmsh):
 
 def _cad_hits(gmsh, surface, bbox, points, eps):
     """Indices within tolerance of the trimmed OCC face, including its boundary."""
-    indices = np.flatnonzero(np.all((points >= bbox[0]-eps) & (points <= bbox[1]+eps),
+    # The OCC box of a rotated trimmed torus can under-bound its exact surface.
+    padding = 1.5 + eps  # mm, for candidate selection only
+    indices = np.flatnonzero(np.all((points >= bbox[0]-padding) & (points <= bbox[1]+padding),
                                      axis=1))
     if not len(indices):
         return indices
@@ -2709,9 +2711,16 @@ def _grade_native_fields(case, mesh, analysis, fields):
     assert residual < 1e-4 and residual / scale < 1e-4, f"force imbalance {residual:g} N"
     support_ids = [n for group in analysis.supports.values() for n in group]
     assert max(np.linalg.norm(fields.displacement[n]) for n in support_ids) < 1e-10, "moving fixed support"
-    support_xyz = np.array([fields.coordinates[n] for n in support_ids])
+    moment_xyz = coordinates
+    moment_nodes = fields.coordinates
+    if fields.current_shell_coordinates is not None:
+        # QEPH resolves forces in the current configuration of the final frame.
+        moment_nodes = fields.current_shell_coordinates
+        assert set(moment_nodes) == set(ids)
+        moment_xyz = np.array([moment_nodes[n] for n in ids], dtype=float)
+    support_xyz = np.array([moment_nodes[n] for n in support_ids], dtype=float)
     origin = support_xyz.mean(axis=0)
-    force_arm = coordinates-origin
+    force_arm = moment_xyz-origin
     moments = np.cross(force_arm, measured).sum(axis=0)
     moments += np.cross(support_xyz-origin, [fields.reaction[n] for n in support_ids]).sum(axis=0)
     length = np.linalg.norm(force_arm[analysis.load_weights != 0], axis=1).max()
@@ -3201,6 +3210,7 @@ class NativeFields:
     stress: dict
     external: dict
     rotation_reaction: dict
+    current_shell_coordinates: dict | None = None
 
 
 _CCX_ARITY = {
@@ -3662,7 +3672,8 @@ def _read_rad_animation(path, geometry, time, dt):
     assert len(eids) == len(cells) and set(eids) == set(cells)
     assert (array(cd, "EROSION_STATUS") == 1).all()
     u = array(pd, "Displacement")
-    np.testing.assert_allclose(vtk_to_numpy(grid.GetPoints().GetData()) - u,
+    current_xyz = vtk_to_numpy(grid.GetPoints().GetData())
+    np.testing.assert_allclose(current_xyz - u,
                                [xyz[n] for n in nids], rtol=2e-5, atol=2e-5)
     stress = {}
     for i in range(cd.GetNumberOfArrays()):
@@ -3678,8 +3689,11 @@ def _read_rad_animation(path, geometry, time, dt):
     assert stress.keys() == cells.keys(), "request /ANIM/{BRICK,SHELL}/TENS/STRESS (MEMB for shells)"
     by_node = lambda values: dict(zip(nids.tolist(), values, strict=True))
     moments = by_node(array(pd, "Reaction_Moments")) if pd.HasArray("Reaction_Moments") else {}
+    shell_kinds = set(kinds.values())
+    has_qeph_shell = "S4" in shell_kinds and shell_kinds <= {"S3", "S4"}
+    qeph_positions = by_node(current_xyz) if has_qeph_shell else None
     return NativeFields(xyz, cells, kinds, by_node(u), by_node(array(pd, "Reaction_Forces")),
-                        stress, by_node(array(pd, "External_Forces")), moments)
+                        stress, by_node(array(pd, "External_Forces")), moments, qeph_positions)
 
 
 def _native_opencourant(deck, geometry):

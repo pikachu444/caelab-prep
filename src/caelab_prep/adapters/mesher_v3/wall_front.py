@@ -5,16 +5,20 @@ import numpy as np
 from . import kernel_bridge
 
 
-def column_grades(outer, inner, corners):
-    """Return normalized surface/volume feasibility and the worst prism Jacobian."""
-    edges = np.roll(inner, -1, axis=-2) - inner
+def _surface_merit(points):
+    edges = np.roll(points, -1, axis=-2) - points
     lengths = np.linalg.norm(edges, axis=-1)
+    directions = edges / lengths[..., None]
+    cosines = (-directions * np.roll(directions, 1, axis=-2)).sum(-1)
+    angle = np.arccos(np.clip(cosines.max(-1), -1, 1))
+    return np.minimum(angle / np.deg2rad(25), 4 * lengths.min(-1) / lengths.max(-1))
+
+
+def column_grades(outer, inner, corners):
+    """Return feasibility over both physical stations and the worst prism Jacobian."""
     with np.errstate(invalid="ignore", divide="ignore"):
-        directions = edges / lengths[..., None]
-        cosines = (-directions * np.roll(directions, 1, axis=-2)).sum(-1)
-        angle = np.arccos(np.clip(cosines.max(-1), -1, 1))
-        score = np.minimum(angle / np.deg2rad(25), 4 * lengths.min(-1) / lengths.max(-1))
         middle = (outer + inner) * .5
+        score = np.minimum(_surface_merit(middle), _surface_merit(inner))
         prism = np.ones(score.shape)
         for low, high in ((inner, middle), (middle, outer)):
             cell = np.concatenate((low, high), axis=-2)

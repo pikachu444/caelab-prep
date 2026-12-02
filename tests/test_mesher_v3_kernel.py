@@ -45,6 +45,19 @@ def test_quad_chart_minimizes_distortion_with_fixed_boundary():
     np.testing.assert_array_equal(kernel.quad_smooth(points, quads, ~outer), points)
 
 
+def test_quad_smoother_handles_mirrored_and_collapsed_charts():
+    from caelab_prep.cae_core.errors import PrepError
+
+    chart = np.array([[0., 0.], [0., 1.], [1., 1.], [1., 0.]])
+    faces = [[0, 1, 2, 3]]
+    np.testing.assert_array_equal(kernel.quad_smooth(chart, faces, [0]*4), chart)
+    chart[3] = chart[2]
+    with pytest.raises(PrepError) as caught:
+        kernel.quad_smooth(chart, faces, [0]*4)
+    assert caught.value.code == "degenerate_quad_patch"
+    assert caught.value.details["kernel_status"] == 7
+
+
 def _oriented(points, cells):
     result = np.array(cells)
     for row in result:
@@ -135,3 +148,69 @@ print(hashlib.sha256(smoothed.tobytes()+hits.tobytes()+moved.tobytes()).hexdiges
         env = dict(os.environ, OMP_NUM_THREADS=str(threads), OMP_DYNAMIC="FALSE")
         fingerprints.append(subprocess.check_output([sys.executable, "-c", program], env=env))
     assert len(set(fingerprints)) == 1
+
+
+def test_result_to_native_mesh_preserves_parts_ties_and_public_ids(tmp_path):
+    from dataclasses import replace
+    from caelab_prep.adapters.mesher_v3.native_export import ElementBlock, MeshResult, TieSurface
+    from caelab_prep.adapters.mesher_v3.pipeline import Part
+    from caelab_prep.application.mesh_candidates import NativeMesh
+    from caelab_prep.cae_core.errors import PrepError
+
+    # Independent nodes at the square brick face and the coincident prism face.
+    xyz = np.array([
+        (0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0),
+        (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1),
+        (1, 0, 0), (2, 0, 0), (1, 1, 0), (1, 0, 1), (2, 0, 1), (1, 1, 1),
+        (2, 1, 1), (9, 9, 9),
+    ], dtype=float)
+    tags = np.arange(20, 20 + len(xyz))
+    blocks = (
+        ElementBlock(8, 5, np.array([71]), tags[:8].reshape(1, 8)),
+        ElementBlock(4, 6, np.array([19]), tags[8:14].reshape(1, 6)),
+        ElementBlock(4, 4, np.array([93]), tags[[9, 10, 13, 14]].reshape(1, 4)),
+    )
+    tie = TieSurface((28, 30, 31, 33), ((71, 4),))
+    result = MeshResult(tmp_path / "candidate.msh", "calculix", (Part(8, (1,)), Part(4, (2, 3))),
+                        (), (tie,), tags, xyz, blocks, None, None, None)
+    native = result.to_native_mesh()
+    assert isinstance(native, NativeMesh)
+    assert result.to_native_mesh() == native
+    assert native.length_unit == "mm" and native.dimension == 3
+    assert [node.id for node in native.nodes] == tags.tolist()
+    np.testing.assert_array_equal([node.xyz for node in native.nodes], xyz)
+    assert [cell.kind for cell in native.elements] == ["hexahedron", "wedge6", "tetra4"]
+    parts = {part.backend_tag: part for part in native.parts}
+    assert {tag: p.element_ids for tag, p in parts.items()} == {8: (71,), 4: (19, 93)}
+    for cell, block in zip(native.elements, blocks, strict=True):
+        assert (cell.id, cell.part_uuid, cell.element_type) == (block.tags[0], parts[block.part].uuid, block.kind)
+        np.testing.assert_array_equal(cell.node_ids, block.nodes[0])
+    assert native.ties == (tie,)
+    assert native.unused_node_ids == (35,)
+    assert {row.element_type: row.count for row in native.inventory} == {4: 1, 5: 1, 6: 1}
+    with pytest.raises(PrepError, match="tie"):
+        replace(result, ties=(TieSurface((99,), ((71, 4),)),)).to_native_mesh()
+    with pytest.raises(PrepError, match="element type"):
+        replace(result, blocks=(replace(blocks[0], kind=7),)).to_native_mesh()
+
+
+@pytest.mark.parametrize("gmsh_type", [2, 3, 4, 5, 6, 9, 11, 16, 17, 18])
+def test_neutral_cell_connectivity_matches_gmsh_reference_slots(gmsh_type, tmp_path):
+    import gmsh
+    from caelab_prep.adapters.mesher_v3.native_export import ElementBlock, MeshResult, _native_slots
+
+    gmsh.initialize([], readConfigFiles=False, interruptible=False)
+    try:
+        prop = gmsh.model.mesh.getElementProperties(gmsh_type)
+    finally:
+        gmsh.finalize()
+    _, dim, order, width, local, _ = prop
+    xyz = np.zeros((width, 3))
+    xyz[:, :dim] = local.reshape(width, dim)
+    tags = np.arange(31, width + 31)
+    solver_nodes = tags[_native_slots(prop, gmsh_type)].reshape(1, width)
+    result = MeshResult(tmp_path / "candidate.msh", "calculix", (), (), (), tags, xyz,
+                        (ElementBlock(1, gmsh_type, np.array([17]), solver_nodes),), None, None, None)
+    cell, = result.to_native_mesh().elements
+    assert (cell.dimension, cell.order, cell.element_type, cell.element_name) == (dim, order, gmsh_type, prop[0])
+    np.testing.assert_array_equal(cell.node_ids, tags)

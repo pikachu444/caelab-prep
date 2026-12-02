@@ -5,6 +5,22 @@ from caelab_prep.adapters.mesher_v3.stack_skin import _project_contacts
 from caelab_prep.cae_core.errors import PrepError
 
 
+def test_planarize_respects_individual_wall_budgets_on_adjacent_quads():
+    from caelab_prep.adapters.mesher_v3.tie_interface import planarize
+
+    nodes = np.array([[0., 0., 0.], [1., 0., 0.], [2., 0., 0.],
+                      [0., 1., 0.], [1., 1., .04], [2., 1., -.03]])
+    faces = np.array([[0, 1, 4, 3], [1, 2, 5, 4]])
+    budget = np.array([0., 0., 0., 0., .05, .05])
+    flat = planarize(nodes, faces, budget)
+    assert np.all(np.linalg.norm(flat - nodes, axis=1) <= budget)
+    for a, b, c, d in flat[faces]:
+        normal = np.cross(b - a, c - a)
+        assert abs(np.dot(normal, d - a)) < 1e-12 * np.linalg.norm(normal)
+    with pytest.raises(PrepError, match="displacement budget"):
+        planarize(nodes, faces, budget * .01)
+
+
 def test_shared_corner_satisfies_both_original_cad_planes():
     gmsh = pytest.importorskip("gmsh")
     gmsh.initialize([], readConfigFiles=False)

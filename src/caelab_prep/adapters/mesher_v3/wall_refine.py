@@ -11,9 +11,21 @@ def _thin_pairs(points, inward, distances, faces, local_h, threshold):
                     np.abs(points).max() * np.finfo(float).eps * 64)
     lower, upper = points.min(1) - tolerance, points.max(1) + tolerance
     marked = set()
-    for i in np.flatnonzero(distances < threshold * local_h[faces].min(1)):
+    probes = np.flatnonzero(distances < threshold * local_h[faces].min(1))
+    if not len(probes):
+        return np.empty(0, dtype=np.intp)
+    # The chord already gives the hit position. Search the sorted facet
+    # centers within one maximum half-width, then apply the full AABB test.
+    axis = np.ptp(points.reshape(-1, 3), axis=0).argmax()
+    centers = .5 * (lower[:, axis] + upper[:, axis])
+    order = np.argsort(centers)
+    centers = centers[order]
+    reach = .5 * (upper[:, axis] - lower[:, axis]).max() + tolerance
+    for i in probes:
         hit = points[i].mean(0) + distances[i] * inward[i]
-        near = np.flatnonzero(((lower <= hit) & (hit <= upper)).all(1))
+        window = order[np.searchsorted(centers, hit[axis] - reach):
+                       np.searchsorted(centers, hit[axis] + reach, side="right")]
+        near = window[((lower[window] <= hit) & (hit <= upper[window])).all(1)]
         for j in near:
             if inward[i] @ inward[j] >= -.8 or np.intersect1d(faces[i], faces[j]).size:
                 continue
@@ -27,7 +39,7 @@ def _thin_pairs(points, inward, distances, faces, local_h, threshold):
 
 
 def _split(xyz, faces, surface, marked, curve_edges, project):
-    from .boundary_layer import _triangulate
+    from .boundary_layer import _triangle_measure, _triangulate
 
     edges = np.stack((faces, np.roll(faces, -1, axis=1)), axis=2)
     edge, local = np.unique(np.sort(edges, axis=2).reshape(-1, 2), axis=0, return_inverse=True)
@@ -35,13 +47,43 @@ def _split(xyz, faces, surface, marked, curve_edges, project):
     length = np.linalg.norm(xyz[edge[:, 1]] - xyz[edge[:, 0]], axis=1)
     split = np.zeros(len(edge), dtype=bool)
     split[local[marked]] = True
-    # Longest-edge propagation keeps both triangles on an edge conformal.
+    # Red-refine a transition if the shared midpoint would halve an already
+    # acute corner. Its neighbors then receive the same edge split. A full
+    # midpoint subdivision of a flat triangle retains all three angles.
+    cos25 = np.cos(np.deg2rad(25.))
     while True:
-        affected = local[split[local].any(1)]
-        longest = affected[np.arange(len(affected)), length[affected].argmax(1)]
-        if np.all(split[longest]):
+        before = split.sum()
+        counts = split[local].sum(1)
+        for count in (1, 2):
+            affected = np.flatnonzero(counts == count)
+            if not len(affected):
+                continue
+            sides = local[affected]
+            longest = sides[np.arange(len(sides)), length[sides].argmax(1)]
+            split[longest] = True
+        counts = split[local].sum(1)
+        for count in (1, 2):
+            rows = np.flatnonzero(counts == count)
+            if not len(rows):
+                continue
+            mask = split[local[rows]]
+            start = (mask if count == 1 else ~mask).argmax(1)
+            slots = (start[:, None] + np.arange(3)) % 3
+            a, b, c = xyz[np.take_along_axis(faces[rows], slots, axis=1)].transpose(1, 0, 2)
+            if count == 1:
+                u = (a + b) / 2
+                choices = [((a, u, c), (u, b, c))]
+            else:
+                v, w = (b + c) / 2, (c + a) / 2
+                choices = [((v, c, w), (a, b, v), (a, v, w)),
+                           ((v, c, w), (a, b, w), (b, v, w))]
+            worst = np.full(len(rows), np.inf)
+            for choice in choices:
+                scores = [_triangle_measure(np.stack(tri, axis=1))[0] for tri in choice]
+                worst = np.minimum(worst, np.maximum.reduce(scores))
+            split[local[rows[worst > cos25]]] = True
+        if split.sum() == before:
             break
-        split[longest] = True
 
     chosen = np.flatnonzero(split)
     carrier = {}
@@ -105,7 +147,7 @@ def _split(xyz, faces, surface, marked, curve_edges, project):
 
 def refine_opposed_skin(gmsh, volume, node_tags, xyz, faces):
     """Resolve a measured thin ligament, retaining every original node and trim."""
-    from .boundary_layer import _opposed_chords, _wall_direction
+    from .boundary_layer import _improve_triangles, _opposed_chords, _triangle_measure, _wall_direction
 
     local_h = _wall_direction(xyz, faces)[2]
     points, normals, chords = _opposed_chords(xyz, faces)
@@ -157,6 +199,22 @@ def refine_opposed_skin(gmsh, volume, node_tags, xyz, faces):
         xyz, faces, surface, new, split_edges = _split(xyz, faces, surface, marked, curve_edges, project)
         carriers.append(new)
         splits.update(split_edges)
+        local_h = _wall_direction(xyz, faces)[2]
+        points, normals, chords = _opposed_chords(xyz, faces)
+    # A curve midpoint is projected to its exact CAD trim. Its projection
+    # can change the best diagonal relative to the straight-edge prediction.
+    # Recover these planar stars with boundary curves and feature edges fixed.
+    acute = _triangle_measure(xyz[faces])[0] > np.cos(np.deg2rad(25.))
+    changed = False
+    for face in np.unique(surface[acute]):
+        take = surface == face
+        if np.count_nonzero(take) == len(old_faces[face]) or model.getType(2, int(face)) != "Plane":
+            continue
+        revised = _improve_triangles(xyz, faces[take], curve_edges)
+        if not np.array_equal(faces[take], revised):
+            faces[take] = revised
+            changed = True
+    if changed:
         local_h = _wall_direction(xyz, faces)[2]
         points, normals, chords = _opposed_chords(xyz, faces)
     if len(_thin_pairs(points, normals, chords, faces, local_h, .65)):
