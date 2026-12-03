@@ -3,6 +3,7 @@
 from collections import Counter
 from itertools import combinations
 import os
+from pathlib import Path
 import subprocess
 import sys
 
@@ -214,3 +215,147 @@ def test_neutral_cell_connectivity_matches_gmsh_reference_slots(gmsh_type, tmp_p
     cell, = result.to_native_mesh().elements
     assert (cell.dimension, cell.order, cell.element_type, cell.element_name) == (dim, order, gmsh_type, prop[0])
     np.testing.assert_array_equal(cell.node_ids, tags)
+
+
+def _seed_v3_starter(root: Path) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    starter = root / "v3_0000.rad"
+    units = f"{'Mg':>20}{'mm':>20}{'s':>20}"
+    starter.write_bytes(
+        "\n".join(
+            [
+                "#RADIOSS STARTER",
+                "/BEGIN",
+                "V3 Adoption Test",
+                "      2024         0",
+                units,
+                units,
+                "/MAT/LAW1/1",
+                "Steel",
+                "            7.85e-09",
+                "              210000                 0.3",
+                "/PROP/SOLID/1",
+                "Solid Isolid1",
+                "         1         4         0         0         0         0      1000         1                   0",
+                "                 1.1                0.05                 0.1                   0                   0",
+                "                   0                   0                   0                   0                   0",
+                "/END",
+                "",
+            ]
+        ).encode("latin1")
+    )
+    return starter
+
+
+def test_prep_session_adopts_mesher_v3_hex8_mixed_and_tied_and_rejects_unsupported(tmp_path):
+    from dataclasses import replace
+    from caelab_prep.adapters.mesher_v3.native_export import ElementBlock, MeshResult
+    from caelab_prep.application.mesh_candidates import MeshCell, TieSurface
+    from caelab_prep.application.session import PrepSession
+    from caelab_prep.cae_core import PrepError
+
+    xyz = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 1.0, 0.0],
+            [2.0, 0.0, 1.0],
+            [3.0, 1.0, 1.0],
+        ],
+        dtype=float,
+    )
+    tags = np.arange(1, 13, dtype=int)
+
+    # 1. Pure Hex8 adoption
+    starter1 = _seed_v3_starter(tmp_path / "case_hex")
+    res_hex = MeshResult(
+        tmp_path / "hex.msh",
+        "opencourant",
+        (),
+        (),
+        (),
+        tags[:8],
+        xyz[:8],
+        (ElementBlock(1, 5, np.array([10]), np.array([[1, 2, 3, 4, 5, 6, 7, 8]])),),
+        None,
+        None,
+        None,
+    )
+    s1 = PrepSession()
+    s1.open_rad(starter1)
+    mat_id = next(c["id"] for c in s1.list_cards() if c["keyword"] == "/MAT/LAW1/1")
+    prop_id = next(c["id"] for c in s1.list_cards() if c["keyword"] == "/PROP/SOLID/1")
+    res1 = s1.adopt_mesh_candidate(res_hex.to_native_mesh(), material_id=mat_id, property_id=prop_id)
+    assert len(res1["part_ids"]) == 1
+    assert any(c["keyword"].startswith("/BRICK/") for c in s1.list_cards())
+
+    # 2. Mixed Hex8 + Tet4 on the same part + multi-part TieSurface -> /INTER/TYPE2
+    starter2 = _seed_v3_starter(tmp_path / "case_mixed_tied")
+    blocks_mixed = (
+        ElementBlock(1, 5, np.array([10]), np.array([[1, 2, 3, 4, 5, 6, 7, 8]])),
+        ElementBlock(1, 4, np.array([11]), np.array([[2, 9, 3, 6]])),
+        ElementBlock(2, 4, np.array([12]), np.array([[9, 10, 11, 12]])),
+    )
+    tie = TieSurface((11, 12), ((10, 4),))
+    res_mixed = MeshResult(
+        tmp_path / "mixed.msh",
+        "opencourant",
+        (),
+        (),
+        (tie,),
+        tags,
+        xyz,
+        blocks_mixed,
+        None,
+        None,
+        None,
+    )
+    s2 = PrepSession()
+    s2.open_rad(starter2)
+    mat_id = next(c["id"] for c in s2.list_cards() if c["keyword"] == "/MAT/LAW1/1")
+    prop_id = next(c["id"] for c in s2.list_cards() if c["keyword"] == "/PROP/SOLID/1")
+    s2.adopt_mesh_candidate(res_mixed.to_native_mesh(), material_id=mat_id, property_id=prop_id)
+    keywords = [c["keyword"] for c in s2.list_cards()]
+    assert sum(k.startswith("/BRICK/") for k in keywords) == 1
+    assert sum(k.startswith("/TETRA4/") for k in keywords) == 2
+    assert any(k.startswith("/GRNOD/NODE/") for k in keywords)
+    assert any(k.startswith("/SURF/SEG/") for k in keywords)
+    assert any(k.startswith("/INTER/TYPE2/") for k in keywords)
+
+    # 3. Reject Wedge6 (CalculiX-only solid) & forged Pyramid5 on Radioss Starter session adoption
+    res_wedge = MeshResult(
+        tmp_path / "wedge.msh",
+        "calculix",
+        (),
+        (),
+        (),
+        tags[:6],
+        xyz[:6],
+        (ElementBlock(1, 6, np.array([20]), np.array([[1, 2, 3, 4, 5, 6]])),),
+        None,
+        None,
+        None,
+    )
+    s3 = PrepSession()
+    s3.open_rad(starter1)
+    mat_id = next(c["id"] for c in s3.list_cards() if c["keyword"] == "/MAT/LAW1/1")
+    prop_id = next(c["id"] for c in s3.list_cards() if c["keyword"] == "/PROP/SOLID/1")
+    with pytest.raises(PrepError) as w_exc:
+        s3.adopt_mesh_candidate(res_wedge.to_native_mesh(), material_id=mat_id, property_id=prop_id)
+    assert w_exc.value.code == "solver_element_unsupported"
+
+    native_valid = res_hex.to_native_mesh()
+    forged_pyramid = replace(
+        native_valid,
+        elements=(MeshCell(10, 3, 7, "Pyramid 5", 1, (1, 2, 3, 4, 5), native_valid.parts[0].uuid),),
+    )
+    with pytest.raises(PrepError) as p_exc:
+        s3.adopt_mesh_candidate(forged_pyramid, material_id=mat_id, property_id=prop_id)
+    assert p_exc.value.code == "solver_element_unsupported"

@@ -2,6 +2,17 @@
 
 실행 순서는 [단계 계획 앞부분](docs/execution-stages.md#execution-order)을 따릅니다. 첫 코드는 D03 표시 갱신이며 D23/D38의 기존 과업 확인, D24/D25 성능·편집 확대, D26–D31 메시·8제품 후속, D19 재료 적용, D33/D34/D36 실제 환경·전체 인수까지 이어갑니다. 이 문서의 N01–N26 상태와 7/16/3 분류는 유지합니다.
 
+## V3.0 STEP 메셔 안정화 마감선 및 PrepSession/재료 IPC 확장 — 2026-12-03
+
+- **V3.0 Stop-Line (`feature/prep-mesher-v3`, `4affee5` 이후 통합)**:
+  - Case 2 엘보(`9,808` Hex8, OpenCourant `0.4%` 에너지 오차), Case 3 편심 하우징(`13,918` Hex8), Case 6 9부품 조립체(`20,736` 요소 · `569,205` 냉간 `17.93s` / `1,146.8 MiB` · 1/2/4스레드 결정론), Case 7 클레비스(`4,896`/`12,880`), Case 8A 조글 셸(S4/S8 기준해 수렴 + OpenCourant 변형 좌표 모멘트 잔차 `< 1e-4`), Case 8B 대규모 생성이 검증되었습니다.
+  - **외부 비공개 블라인드 CAD 34종 내구성 검증**: `PASS_CONFORMAL: 2` (`10_turbine_rotor_slots`, `13_ac_axial_shroud_and_fins`), `PASS_SHELL: 1` (`07_stamped_shell_crossmember`), `CLEAN_PREP_ERROR: 25`, `TIMEOUT_90S: 6`, `UNHANDLED_EXCEPTION: 0`, `Pyramid5: 0`, `octree: 0`, `neg_SJ: 0`.
+- **`PrepSession` V3 채택 브리지 및 D19 재료 적용 봉투 확장**:
+  - `validate_native_mesh`와 `PrepSession._prepare_mesh_adoption`에서 `source_kind="mesher_v3"`의 단일·혼합 `_RAD` 요소군(`BRICK`, `TETRA4`, `TETRA10`, `SHELL`, `SH3N`)과 `/GRNOD/NODE`·`/SURF/SEG`·`/INTER/TYPE2` 타이드 접촉 채택을 지원하고, Radioss `.rad` 채택 시 `Pyramid5`와 `Wedge6`를 `solver_element_unsupported`로 명확히 거부합니다(CalculiX 내보내기는 `Wedge6`/`C3D6` 계속 지원).
+  - `LiveMaterialBinder.prepare_apply`와 `live_control.py`가 선택 인자 `axes=None`을 수용해 `radioss_law1_elastic_v1`의 빈 `axes={}` 호환 및 비빈 `axes`의 `UNSUPPORTED_ATOMIC_APPLY` 분리를 제공합니다.
+  - 집중 백엔드 검사(`tests/test_mesher_v3_kernel.py` + `tests/test_live_material_binding_d19.py`) **111 passed, 0 failed**를 확인했습니다.
+- **V3.1+ 이월 로드맵**: Cases 1/4/5 캐비티/기준해 마감, Auto-MultiZone 일반화, 로컬 기술 아카이브(`REA-BeidPrep`, `36c5e19`)의 `Adaptive THEx`·전략 포트폴리오·중립면 추출 선별 이식은 `v1.1+` 확장팩으로 분리합니다. [V3.0 마감선과 V3.1+ 로드맵](docs/mesher-v3-architecture-and-benchmarks.md#v30-stop-line-and-v31-roadmap)
+
 ## V3 STEP 메셔 개발 브랜치 — 2026-12-02
 
 구현 기준은 `3dbdddbb9eeb9856accad2d2e658fce7869366d1`입니다. 6개 V3 검사 파일을 함께 실행한 결과는 59개 통과, 29개 실패, 건너뜀 0개입니다. 기존 회귀 검사는 2,793개 통과, 246개 건너뜀이었습니다. 편심 하우징의 횡방향 포트와 키홈 턱을 원본 STEP에서 분할하여 13,918개의 Hex8로 연결했습니다. FE 체적은 118,129.161526 mm³이고 얇은 인대에는 4개 층이 있습니다. 9부품 조립체의 독립 냉간 측정에서 569,205개 요소를 17.930352초에 생성했고 최대 private commit은 1,146.824219 MiB였습니다. 1·2·4 스레드에서 조립체 메시 해시가 일치했습니다.

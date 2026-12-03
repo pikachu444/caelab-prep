@@ -224,3 +224,15 @@ All adapter modules below are under `src/caelab_prep/adapters/mesher_v3/`.
 | Solver output | — | `native_export.py` |
 | Reference sizing and regression controls | `tests/test_mesher_v3_rib_prism.py`, `tests/test_mesher_v3_wall_refinement.py` | `tests/mesher_v3_fixtures.py` |
 | Status and usage | — | `CURRENT_STATE.md`, `README.md`, `docs/usage.md`, this ADR |
+
+<a id="v30-stop-line-and-v31-roadmap"></a>
+
+## 5. V3.0 Production Baseline Stop-Line & V3.1+ Deferred Roadmap
+
+- **V3.0 Stop-Line (`feature/prep-mesher-v3`, `4affee5` + `PrepSession` Adoption Bridge)**:
+  - **Public Verified Benchmarks**: Case 2 curved pipe elbow (`9,808` Hex8, OpenCourant energy error `0.4%`), Case 3 eccentric housing (`13,918` Hex8, `0` failed), Case 6 9-part bolted assembly (`20,736` cells; cold-scale `569,205` cells in `17.930352 s`, `1,146.824219 MiB`, 1/2/4-thread SHA-256 determinism), Case 7 clevis (`4,896` clean / `12,880` dirty), Case 8A joggled shell (`< 1%` converged S4/S8 reference match + OpenCourant deformed-coordinate moment residual `< 1e-4`), and Case 8B large-scale cold runs.
+  - **34-Model Blind External CAD Gauntlet** (external git-ignored corpus, 90 s cap): **`PASS_CONFORMAL: 2` (`10_turbine_rotor_slots`, `13_ac_axial_shroud_and_fins`), `PASS_SHELL: 1` (`07_stamped_shell_crossmember`), `CLEAN_PREP_ERROR: 25`, `TIMEOUT_90S: 6`, `UNHANDLED_EXCEPTION: 0`, `Pyramid5: 0`, `octree: 0`, `neg_SJ: 0`**.
+  - **Session Adoption & Material Envelope**: `validate_native_mesh` and `PrepSession._prepare_mesh_adoption` support `source_kind="mesher_v3"` for single and mixed OpenCourant/Radioss families (`BRICK`, `TETRA4`, `TETRA10`, `SHELL`, `SH3N`) plus collision-free `/GRNOD/NODE` + `/SURF/SEG` + `/INTER/TYPE2` tied interfaces (strictly rejecting `Pyramid5` and Radioss-unsupported `Wedge6`, while CalculiX export retains `Wedge6` `C3D6`). `LiveMaterialBinder.prepare_apply` accepts optional `axes=None` in the frozen D18/D19 live IPC envelope (`UNSUPPORTED_ATOMIC_APPLY` on non-empty `axes` for `radioss_law1_elastic_v1`).
+- **Explicitly Deferred to V3.1+ Extension Packs**:
+  - Completing industrial cavity/ref-solve acceptance on Cases 1, 4, and 5 and generalizing Auto-MultiZone surface/volume decomposition.
+  - Selective porting of complementary algorithms from the local read-only `REA-BeidPrep` technical archive (`C:\SourceCodes\REA-BeidPrep`, `36c5e19`): `Adaptive THEx` (`tet_to_hex`), `HybridMeshingStrategy` retry portfolio (`thin_wall_retry`, curvature-adaptive fallback), midsurface sheet extraction, and saved-CAD mesh recovery.

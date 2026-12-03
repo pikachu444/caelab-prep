@@ -574,3 +574,48 @@ def test_d19_live_rpc_guards_refresh_and_idempotent_replay(tmp_path: Path, reque
         win._allow_close = True
         win.close()
         app.processEvents()
+
+
+def test_material_prepare_apply_axes_envelope_and_extensible_dispatch(tmp_path: Path):
+    starter = _build_material_deck(tmp_path)
+    session = PrepSession()
+    session.open_rad(starter)
+    manager = MaterialBindingManager(session)
+    handle = _handle(session)
+    target = _object_ref(session, "/MAT/LAW1/1")
+    params = {
+        "rho": {"value": 7.85e-9, "unit": "Mg/mm^3"},
+        "E": {"value": 208000.0, "unit": "MPa"},
+        "nu": {"value": 0.31, "unit": ""},
+    }
+    eval_digest = "b" * 64
+
+    # Empty axes={} must be accepted identically to axes=None
+    plan_none = manager.prepare_apply(handle, target, "radioss_law1_elastic_v1", 1, params, [], eval_digest, **_PROVENANCE)
+    assert plan_none["supported"] is True
+    plan_empty = manager.prepare_apply(
+        handle, target, "radioss_law1_elastic_v1", 1, params, [], eval_digest, axes={}, **_PROVENANCE
+    )
+    assert plan_empty["supported"] is True
+
+    # Malformed axes raises invalid_request
+    with pytest.raises(PrepError) as bad_axes:
+        manager.prepare_apply(
+            handle, target, "radioss_law1_elastic_v1", 1, params, [], eval_digest, axes=["bad"], **_PROVENANCE
+        )
+    assert bad_axes.value.code == "invalid_request"
+
+    # Non-empty axes raises UNSUPPORTED_ATOMIC_APPLY for radioss_law1_elastic_v1
+    with pytest.raises(PrepError) as nonempty_axes:
+        manager.prepare_apply(
+            handle,
+            target,
+            "radioss_law1_elastic_v1",
+            1,
+            params,
+            [],
+            eval_digest,
+            axes={"direction": [1.0, 0.0, 0.0]},
+            **_PROVENANCE,
+        )
+    assert nonempty_axes.value.code == "UNSUPPORTED_ATOMIC_APPLY"
