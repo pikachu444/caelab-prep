@@ -778,6 +778,16 @@ class PrepSession(AnalysisCaseCommands, SourceModelCommands, ModelRelationComman
                     (0, (1, 3, 4)), (1, (2, 0, 5)), (2, (3, 1, 6)), (3, (0, 2, 7)),
                     (4, (7, 5, 0)), (5, (4, 6, 1)), (6, (5, 7, 2)), (7, (6, 4, 3)),
                 )
+                _hex_ref = ((-1, -1, -1), (1, -1, -1), (1, 1, -1), (-1, 1, -1), (-1, -1, 1), (1, -1, 1), (1, 1, 1), (-1, 1, 1))
+                _g3 = (-math.sqrt(0.6), 0.0, math.sqrt(0.6))
+                _hex_gauss_weights = tuple(
+                    (
+                        tuple(0.125 * rx * (1.0 + ry * eta) * (1.0 + rz * zeta) for rx, ry, rz in _hex_ref),
+                        tuple(0.125 * ry * (1.0 + rx * xi) * (1.0 + rz * zeta) for rx, ry, rz in _hex_ref),
+                        tuple(0.125 * rz * (1.0 + rx * xi) * (1.0 + ry * eta) for rx, ry, rz in _hex_ref),
+                    )
+                    for xi in _g3 for eta in _g3 for zeta in _g3
+                )
                 for cell in native_mesh.elements:
                     pts = [encoded_coordinates[node] for node in cell.node_ids]
                     if len(set(pts)) != len(pts) or any(not math.isfinite(c) for p in pts for c in p):
@@ -801,16 +811,17 @@ class PrepSession(AnalysisCaseCommands, SourceModelCommands, ModelRelationComman
                             sj = det / (l1 * l2 * l3)
                             if not math.isfinite(sj) or sj <= 1e-6:
                                 raise PrepError("native_precision", "Native field rounding inverted or degenerated a V3 brick element.", {"element_id": cell.id})
-                        ex = tuple(0.125 * ((pts[1][c] - pts[0][c]) + (pts[2][c] - pts[3][c]) + (pts[5][c] - pts[4][c]) + (pts[6][c] - pts[7][c])) for c in range(3))
-                        ey = tuple(0.125 * ((pts[3][c] - pts[0][c]) + (pts[2][c] - pts[1][c]) + (pts[7][c] - pts[4][c]) + (pts[6][c] - pts[5][c])) for c in range(3))
-                        ez = tuple(0.125 * ((pts[4][c] - pts[0][c]) + (pts[5][c] - pts[1][c]) + (pts[6][c] - pts[2][c]) + (pts[7][c] - pts[3][c])) for c in range(3))
-                        lx, ly, lz = math.hypot(*ex), math.hypot(*ey), math.hypot(*ez)
-                        l_cmax = max(lx, ly, lz)
-                        if min(lx, ly, lz) <= 0.0 or min(lx, ly, lz) <= 1e-12 * l_cmax:
-                            raise PrepError("native_precision", "Native field rounding degenerated a V3 brick element center.", {"element_id": cell.id})
-                        c_sj = sum(a * b for a, b in zip(ex, _cross(ey, ez))) / (lx * ly * lz)
-                        if not math.isfinite(c_sj) or c_sj <= 1e-6:
-                            raise PrepError("native_precision", "Native field rounding inverted or degenerated a V3 brick element center.", {"element_id": cell.id})
+                        for wx, wy, wz in _hex_gauss_weights:
+                            ex = (sum(wx[i] * pts[i][0] for i in range(8)), sum(wx[i] * pts[i][1] for i in range(8)), sum(wx[i] * pts[i][2] for i in range(8)))
+                            ey = (sum(wy[i] * pts[i][0] for i in range(8)), sum(wy[i] * pts[i][1] for i in range(8)), sum(wy[i] * pts[i][2] for i in range(8)))
+                            ez = (sum(wz[i] * pts[i][0] for i in range(8)), sum(wz[i] * pts[i][1] for i in range(8)), sum(wz[i] * pts[i][2] for i in range(8)))
+                            lx, ly, lz = math.hypot(*ex), math.hypot(*ey), math.hypot(*ez)
+                            l_gmax = max(lx, ly, lz)
+                            if min(lx, ly, lz) <= 0.0 or min(lx, ly, lz) <= 1e-12 * l_gmax:
+                                raise PrepError("native_precision", "Native field rounding degenerated a V3 brick Gauss point.", {"element_id": cell.id})
+                            g_sj = sum(a * b for a, b in zip(ex, _cross(ey, ez))) / (lx * ly * lz)
+                            if not math.isfinite(g_sj) or g_sj <= 1e-6:
+                                raise PrepError("native_precision", "Native field rounding inverted or degenerated a V3 brick Gauss point.", {"element_id": cell.id})
                     elif cell.element_type == 3:
                         e01 = _sub(pts[1], pts[0])
                         e03 = _sub(pts[3], pts[0])

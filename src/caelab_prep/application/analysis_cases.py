@@ -268,19 +268,45 @@ class AnalysisCaseCommands:
                         raise PrepError("invalid_reference", "Segment surface /SURF/SEG contains no facets.", {"card_id": item["id"]})
                     self._ensure_projection()
                     node_res = self._projection_cache["node_resources"]
+                    node_coords = dict(zip(projection["node_ids"], projection["points"]))
                     for seg_row in c_rows[1:]:
                         try:
-                            seg_id = int(seg_row[0:10].strip() or "0")
+                            raw_seg_id = seg_row[0:10].strip()
+                            seg_id = int(raw_seg_id) if raw_seg_id else None
                             seg_nodes = [int(seg_row[pos:pos + 10].strip() or "0") for pos in (10, 20, 30, 40)]
                         except ValueError:
                             raise PrepError("invalid_reference", "Segment surface /SURF/SEG has malformed segment fields.", {"card_id": item["id"]}) from None
-                        if seg_id <= 0 or any(n <= 0 for n in seg_nodes[:3]) or seg_nodes[3] < 0:
+                        if (seg_id is not None and seg_id <= 0) or any(n <= 0 for n in seg_nodes[:3]) or seg_nodes[3] < 0:
                             raise PrepError("invalid_reference", "Segment surface /SURF/SEG requires valid segment and node IDs.", {"card_id": item["id"]})
-                        for nid in (n for n in seg_nodes if n > 0):
+                        active_nodes = [n for n in seg_nodes if n > 0]
+                        if len(set(active_nodes)) != len(active_nodes):
+                            raise PrepError("invalid_reference", "Segment surface /SURF/SEG facet cannot repeat a node.", {"card_id": item["id"]})
+                        for nid in active_nodes:
                             if len(node_res.get(nid, ())) != 1:
                                 raise PrepError("dangling_reference" if not node_res.get(nid) else "ambiguous_reference",
                                                 "Segment surface /SURF/SEG references an unresolved node.",
                                                 {"card_id": item["id"], "node_id": nid})
+                        pts = [node_coords[nid] for nid in active_nodes]
+                        if len(pts) == 3:
+                            from .mesh_candidates import triangle_quality
+                            q, _area, norm_area = triangle_quality(pts)
+                            if not math.isfinite(norm_area) or norm_area <= 1e-12:
+                                raise PrepError("invalid_reference", "Segment surface /SURF/SEG triangular facet has zero area.", {"card_id": item["id"]})
+                        else:
+                            from .mesh_candidates import _cross, _sub, triangle_quality
+                            e01, e03 = _sub(pts[1], pts[0]), _sub(pts[3], pts[0])
+                            l01, l03 = math.hypot(*e01), math.hypot(*e03)
+                            n0 = _cross(e01, e03)
+                            n0_len = math.hypot(*n0)
+                            if min(l01, l03) <= 0.0 or not math.isfinite(n0_len) or n0_len <= 1e-12 * l01 * l03:
+                                raise PrepError("invalid_reference", "Segment surface /SURF/SEG quad facet has zero area.", {"card_id": item["id"]})
+                            for tri_idx in ((0, 1, 2), (0, 2, 3), (1, 2, 3), (3, 0, 1)):
+                                tri_pts = [pts[k] for k in tri_idx]
+                                _q, _a, norm_area = triangle_quality(tri_pts)
+                                tri_n = _cross(_sub(tri_pts[1], tri_pts[0]), _sub(tri_pts[2], tri_pts[0]))
+                                tri_n_len = math.hypot(*tri_n)
+                                if not math.isfinite(norm_area) or norm_area <= 1e-12 or tri_n_len <= 0.0 or sum(a * b for a, b in zip(tri_n, n0)) <= 1e-6 * tri_n_len * n0_len:
+                                    raise PrepError("invalid_reference", "Segment surface /SURF/SEG quad facet is degenerate or inverted.", {"card_id": item["id"]})
                 elif words[0] not in neutral_roots and pair not in neutral_pairs:
                     unsupported.append(item)
             if unsupported:

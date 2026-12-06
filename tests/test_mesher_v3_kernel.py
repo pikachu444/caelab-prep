@@ -701,3 +701,56 @@ def test_prep_session_v3_reverify_qa_regressions(tmp_path):
     with pytest.raises(PrepError) as ls_exc:
         validate_native_mesh(replace(base_native, elements=(replace(base_native.elements[0], element_type=[]), *base_native.elements[1:])))
     assert ls_exc.value.code == "invalid_native_mesh"
+
+    # #6. Locally inverted Hex8 (positive 8 corners + center, negative Gauss2 det) fails adoption
+    gauss_inv_xyz = np.array(
+        [[1, 0.5, 1], [0, -1, 1], [2, 0, 0.5], [1, 0, -1], [0.5, -0.5, 1.5], [2, -0.5, 1.5], [0.5, 2, 0.5], [-1, 2, 1.5]],
+        dtype=float,
+    )
+    gauss_inv = MeshResult(
+        tmp_path / "gauss_inv.msh", "opencourant", (), (), (), tags[:8], gauss_inv_xyz,
+        (ElementBlock(1, 5, np.array([1]), np.array([[1, 2, 3, 4, 5, 6, 7, 8]])),), None, None, None,
+    )
+    with pytest.raises(PrepError) as g_exc:
+        sc.adopt_mesh_candidate(
+            gauss_inv.to_native_mesh(),
+            material_id=next(c["id"] for c in sc.list_cards() if c["keyword"] == "/MAT/LAW1/1"),
+            property_id=next(c["id"] for c in sc.list_cards() if c["keyword"] == "/PROP/SOLID/1"),
+        )
+    assert g_exc.value.code == "native_precision"
+
+    # #7. /SURF/SEG blank optional seg_id passes validate_analysis_case; repeated node (zero-area facet) fails
+    starter_blank_seg = _seed_v3_starter(tmp_path / "blank_seg_id")
+    s_bs = PrepSession()
+    s_bs.open_rad(starter_blank_seg)
+    s_bs.adopt_mesh_candidate(
+        res_tied.to_native_mesh(),
+        material_id=next(c["id"] for c in s_bs.list_cards() if c["keyword"] == "/MAT/LAW1/1"),
+        property_id=next(c["id"] for c in s_bs.list_cards() if c["keyword"] == "/PROP/SOLID/1"),
+    )
+    surf_card = next(c for c in s_bs.list_cards() if c["keyword"].startswith("/SURF/SEG/"))
+    surf_txt = s_bs.card_text(surf_card["id"]).splitlines()
+    blanked = "\n".join([surf_txt[0], surf_txt[1], "          " + surf_txt[2][10:]]) + "\n"
+    blank_file = tmp_path / "blank_seg_0000.rad"
+    s_bs.export_rad(blank_file)
+    doc_bytes = blank_file.read_text(encoding="latin1").replace(surf_txt[2], "          " + surf_txt[2][10:])
+    blank_file.write_text(doc_bytes, encoding="latin1")
+    s_bs2 = PrepSession()
+    s_bs2.open_rad(blank_file)
+    c_bs2 = s_bs2.create_analysis_case("Blank seg id", [], 0.01, 0.001, "s")["case_id"]
+    assert s_bs2.validate_analysis_case(c_bs2)["case"]["id"] == c_bs2
+
+    rep_seg_file = tmp_path / "rep_seg_0000.rad"
+    rep_seg_file.write_text(
+        blank_file.read_text(encoding="latin1").replace(
+            "          " + surf_txt[2][10:],
+            "                   1         1         1         1",
+        ),
+        encoding="latin1",
+    )
+    s_rep = PrepSession()
+    s_rep.open_rad(rep_seg_file)
+    c_rep = s_rep.create_analysis_case("Repeated seg node", [], 0.01, 0.001, "s")["case_id"]
+    with pytest.raises(PrepError) as rep_exc:
+        s_rep.validate_analysis_case(c_rep)
+    assert rep_exc.value.code == "invalid_reference"
