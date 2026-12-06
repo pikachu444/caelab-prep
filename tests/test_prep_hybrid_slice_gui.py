@@ -775,3 +775,67 @@ def test_viewport_inspection_bar_clears_stale_chips_in_dark_mode(tmp_path):
         assert "쐐기" not in " ".join(lbl.text() for lbl in bar.legend_container.findChildren(QLabel))
     finally:
         _cleanup(window)
+
+
+def test_mesher_v3_dialog_codex_qa_regressions(tmp_path):
+    from caelab_prep.adapters.mesher_v3.native_export import ElementBlock, MeshResult
+    from caelab_prep.ui.mesh_workflow import build_mesher_v3_candidate, evaluate_solver_admissibility
+
+    # Distorted Wedge6 (~0.707 min SJ) vs unit Hex8 (1.0 min SJ) must show distinct per-family SJ
+    xyz = np.array(
+        [
+            [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0],
+            [2.0, 0.0, 0.0], [2.0, 1.0, 0.0], [2.0, 0.0, 1.0], [2.0, 1.0, 1.0],
+        ],
+        dtype=float,
+    )
+    tags = np.arange(1, 13, dtype=int)
+    res_ccx = MeshResult(
+        tmp_path / "sub" / "custom.msh",
+        "calculix",
+        (),
+        (),
+        (),
+        tags,
+        xyz,
+        (
+            ElementBlock(1, 5, np.array([1]), np.array([[1, 2, 3, 4, 5, 6, 7, 8]])),
+            ElementBlock(2, 6, np.array([2]), np.array([[2, 9, 10, 6, 11, 12]])),
+        ),
+        1.5,
+        1.5,
+        0.5,
+    )
+    cand = build_mesher_v3_candidate(res_ccx)
+    assert cand.solver_target == "calculix"
+    assert cand.mode == "conformal"
+    assert cand.order == 1
+    assert cand.output_dir == (tmp_path / "sub")
+
+    # Hex20 / S8 CalculiX badge & Tet10 OpenRadioss badge match working pipelines
+    res_hex20 = MeshResult(
+        tmp_path / "hex20.msh", "calculix", (), (), (), np.arange(1, 21), np.zeros((20, 3)),
+        (ElementBlock(1, 17, np.array([1]), np.array([list(range(1, 21))])),), 1.0, 1.0, 0.9,
+    )
+    admit_20 = evaluate_solver_admissibility(res_hex20.to_native_mesh(), ko=False)
+    assert admit_20["calculix"]["passed"] is True
+
+    session = _create_session("mm")
+    dialog = MeshCandidateDialog(session, enable_viewport=False, language="ko", theme_mode="dark", initial_source_kind="cad_gmsh")
+    try:
+        # Leave length at "m" from prior mode, then switch to mesher_v3 -> syncs to "mm", hides allow_tet_fallback
+        dialog.length.setCurrentIndex(dialog.length.findData("m"))
+        dialog.source_kind.setCurrentIndex(dialog.source_kind.findData("mesher_v3"))
+        assert dialog.allow_tet_fallback.isVisible() is False
+        assert dialog.length.currentData() == "mm"
+
+        # Present mixed Hex8 + Wedge6 candidate -> distinct per-family min SJ in table
+        dialog.present_candidate(cand)
+        sj_by_fam = {
+            dialog.quality.item(r, 0).text(): dialog.quality.item(r, 2).text()
+            for r in range(dialog.quality.rowCount())
+        }
+        assert sj_by_fam["Hex8"] != sj_by_fam["Wedge6"]
+    finally:
+        _cleanup(dialog)

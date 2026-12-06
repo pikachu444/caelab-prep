@@ -359,3 +359,141 @@ def test_prep_session_adopts_mesher_v3_hex8_mixed_and_tied_and_rejects_unsupport
     with pytest.raises(PrepError) as p_exc:
         s3.adopt_mesh_candidate(forged_pyramid, material_id=mat_id, property_id=prop_id)
     assert p_exc.value.code == "solver_element_unsupported"
+
+
+def test_prep_session_v3_codex_qa_regressions(tmp_path):
+    from dataclasses import replace
+    from threading import Event
+    from caelab_prep.adapters.mesher_v3.native_export import ElementBlock, MeshResult
+    from caelab_prep.adapters.mesher_v3.pipeline import generate as generate_v3
+    from caelab_prep.application.mesh_candidates import MeshPart, TieSurface, validate_native_mesh
+    from caelab_prep.application.session import PrepSession
+    from caelab_prep.cae_core import PrepError
+
+    xyz = np.array(
+        [
+            [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0],
+            [2.0, 0.0, 0.0], [2.0, 1.0, 0.0], [2.0, 0.0, 1.0], [3.0, 1.0, 1.0],
+        ],
+        dtype=float,
+    )
+    tags = np.arange(1, 13, dtype=int)
+
+    # 1. Existing /SURF/GRBRIC/EXT/1 must not collide with V3 /SURF/SEG/ allocation, and
+    #    adopted V3 tied deck must pass validate_analysis_case cleanly.
+    starter = _seed_v3_starter(tmp_path / "case_surf_coll")
+    starter.write_bytes(
+        starter.read_bytes().replace(
+            b"/END",
+            b"/SURF/GRBRIC/EXT/1\nExisting surf\n         1\n/END",
+        )
+    )
+    res_tied = MeshResult(
+        tmp_path / "tied.msh",
+        "opencourant",
+        (),
+        (),
+        (TieSurface((11, 12), ((10, 4),)),),
+        tags,
+        xyz,
+        (
+            ElementBlock(1, 5, np.array([10]), np.array([[1, 2, 3, 4, 5, 6, 7, 8]])),
+            ElementBlock(2, 4, np.array([11]), np.array([[9, 10, 11, 12]])),
+        ),
+        2.0,
+        2.0,
+        0.8,
+    )
+    s = PrepSession()
+    s.open_rad(starter)
+    mat_id = next(c["id"] for c in s.list_cards() if c["keyword"] == "/MAT/LAW1/1")
+    prop_id = next(c["id"] for c in s.list_cards() if c["keyword"] == "/PROP/SOLID/1")
+    s.adopt_mesh_candidate(res_tied.to_native_mesh(), material_id=mat_id, property_id=prop_id)
+    surf_kws = sorted(c["keyword"] for c in s.list_cards() if c["keyword"].startswith("/SURF/SEG/"))
+    assert surf_kws == ["/SURF/SEG/2"]
+
+    # Clean V3 tied adoption (/SURF/SEG/1 + /INTER/TYPE2/1) must pass downstream validate_analysis_case
+    starter_clean = _seed_v3_starter(tmp_path / "case_tied_clean")
+    s_clean = PrepSession()
+    s_clean.open_rad(starter_clean)
+    mat_c = next(c["id"] for c in s_clean.list_cards() if c["keyword"] == "/MAT/LAW1/1")
+    prop_c = next(c["id"] for c in s_clean.list_cards() if c["keyword"] == "/PROP/SOLID/1")
+    s_clean.adopt_mesh_candidate(res_tied.to_native_mesh(), material_id=mat_c, property_id=prop_c)
+    case_id = s_clean.create_analysis_case("V3 tied case", [], 0.01, 0.001, "s")["case_id"]
+    val = s_clean.validate_analysis_case(case_id)
+    assert val["case"]["id"] == case_id
+
+    # 2. Inverted Hex8 (5,6,7,8,1,2,3,4) & post-rounding planar-collapsed Hex8 fail adoption
+    inv_hex = MeshResult(
+        tmp_path / "inv.msh", "opencourant", (), (), (), tags[:8], xyz[:8],
+        (ElementBlock(1, 5, np.array([1]), np.array([[5, 6, 7, 8, 1, 2, 3, 4]])),), None, None, None,
+    )
+    with pytest.raises(PrepError) as inv_exc:
+        s.adopt_mesh_candidate(inv_hex.to_native_mesh(), material_id=mat_id, property_id=prop_id)
+    assert inv_exc.value.code == "native_precision"
+
+    flat_xyz = xyz[:8].copy()
+    flat_xyz[4:, 2] = 1e-22
+    flat_hex = MeshResult(
+        tmp_path / "flat.msh", "opencourant", (), (), (), tags[:8], flat_xyz,
+        (ElementBlock(1, 5, np.array([1]), np.array([[1, 2, 3, 4, 5, 6, 7, 8]])),), None, None, None,
+    )
+    with pytest.raises(PrepError) as flat_exc:
+        s.adopt_mesh_candidate(flat_hex.to_native_mesh(), material_id=mat_id, property_id=prop_id)
+    assert flat_exc.value.code == "native_precision"
+
+    # 3. Duplicate / self-face TieSurface, dim-2 brick part, and multiline provenance fail validation
+    base_native = res_tied.to_native_mesh()
+    with pytest.raises(PrepError, match="self|own"):
+        validate_native_mesh(replace(base_native, ties=(TieSurface((1,), ((10, 1),)),)))
+    with pytest.raises(PrepError, match="duplicate"):
+        validate_native_mesh(replace(base_native, ties=(TieSurface((11,), ((10, 4),)), TieSurface((11,), ((10, 4),)))))
+    bad_part = replace(base_native.parts[0], dimension=2)
+    with pytest.raises(PrepError, match="dimension"):
+        validate_native_mesh(replace(base_native, parts=(bad_part, base_native.parts[1])))
+    with pytest.raises(PrepError, match="single-line"):
+        validate_native_mesh(replace(base_native, mesh_uuid="bad\n#injected"))
+
+    # 4. Mixed Hex8 + Tet10 on the same PART is rejected up front
+    starter_t10 = _seed_v3_starter(tmp_path / "t10")
+    starter_t10.write_bytes(
+        starter_t10.read_bytes().replace(
+            b"/PROP/SOLID/1\nSolid Isolid1\n         1         4         0         0         0         0      1000         1                   0",
+            b"/PROP/SOLID/1\nSolid Tet10\n         1         4         0         0      1000         0         0         0                   0",
+        )
+    )
+    # Minimal straight 10-node Tet10 + Hex8 on Part 1
+    xyz_t10 = np.vstack([
+        xyz[:8],
+        [[2.0, 0.0, 0.0], [3.0, 0.0, 0.0], [2.0, 1.0, 0.0], [2.0, 0.0, 1.0],
+         [2.5, 0.0, 0.0], [2.5, 0.5, 0.0], [2.0, 0.5, 0.0], [2.0, 0.0, 0.5], [2.5, 0.0, 0.5], [2.0, 0.5, 0.5]],
+    ])
+    tags_t10 = np.arange(1, 19, dtype=int)
+    res_mix10 = MeshResult(
+        tmp_path / "mix10.msh", "opencourant", (), (), (), tags_t10, xyz_t10,
+        (
+            ElementBlock(1, 5, np.array([10]), np.array([[1, 2, 3, 4, 5, 6, 7, 8]])),
+            ElementBlock(1, 11, np.array([11]), np.array([list(range(9, 19))])),
+        ),
+        None, None, None,
+    )
+    s_t10 = PrepSession()
+    s_t10.open_rad(starter_t10)
+    with pytest.raises(PrepError) as m10_exc:
+        s_t10.adopt_mesh_candidate(
+            res_mix10.to_native_mesh(),
+            material_id=next(c["id"] for c in s_t10.list_cards() if c["keyword"] == "/MAT/LAW1/1"),
+            property_id=next(c["id"] for c in s_t10.list_cards() if c["keyword"] == "/PROP/SOLID/1"),
+        )
+    assert m10_exc.value.code == "incompatible_property"
+
+    # 5. cancel_event cancels pipeline.generate before creating output msh
+    dummy_step = tmp_path / "empty.step"
+    dummy_step.write_text("ISO-10303-21;\nEND-ISO-10303-21;\n", encoding="utf-8")
+    ev = Event()
+    ev.set()
+    with pytest.raises(PrepError) as c_exc:
+        generate_v3(dummy_step, tmp_path / "cancelled_out", 1.0, 1, "conformal", "opencourant", False, cancel_event=ev)
+    assert c_exc.value.code == "generation_cancelled"
+    assert not (tmp_path / "cancelled_out" / "candidate.msh").exists()

@@ -619,3 +619,8 @@ def test_material_prepare_apply_axes_envelope_and_extensible_dispatch(tmp_path: 
             **_PROVENANCE,
         )
     assert nonempty_axes.value.code == "UNSUPPORTED_ATOMIC_APPLY"
+
+    # Malformed non-string profile_id raises structured invalid_request instead of TypeError
+    with pytest.raises(PrepError) as bad_pid:
+        manager.prepare_apply(handle, target, [], 1, params, [], eval_digest, **_PROVENANCE)
+    assert bad_pid.value.code == "invalid_request"

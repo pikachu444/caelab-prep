@@ -213,23 +213,80 @@ class MesherV3Candidate:
         return self.native
 
 
+def _family_min_scaled_jacobians(native_mesh) -> dict[str, float]:
+    """Compute per-family minimum scaled Jacobian for solid families on a NativeMesh."""
+    if native_mesh is None:
+        return {}
+    coords = {n.id: n.xyz for n in native_mesh.nodes}
+    mins: dict[str, float] = {}
+    hex_corners = (
+        (0, (1, 3, 4)), (1, (2, 0, 5)), (2, (3, 1, 6)), (3, (0, 2, 7)),
+        (4, (7, 5, 0)), (5, (4, 6, 1)), (6, (5, 7, 2)), (7, (6, 4, 3)),
+    )
+    wedge_corners = (
+        (0, (1, 2, 3)), (1, (2, 0, 4)), (2, (0, 1, 5)),
+        (3, (5, 4, 0)), (4, (3, 5, 1)), (5, (4, 3, 2)),
+    )
+    tet_corners = ((0, (1, 2, 3)), (1, (2, 0, 3)), (2, (0, 1, 3)), (3, (1, 0, 2)))
+    for cell in native_mesh.elements:
+        spec = _CELL_FAMILY_BY_GMSH.get((cell.dimension, cell.element_type, cell.order, len(cell.node_ids)))
+        if spec is None or cell.dimension != 3:
+            continue
+        fam = spec[1]
+        if cell.element_type in (5, 17):
+            frames = hex_corners
+        elif cell.element_type in (6, 18):
+            frames = wedge_corners
+        elif cell.element_type in (4, 11):
+            frames = tet_corners
+        else:
+            continue
+        pts = [coords[nid] for nid in cell.node_ids]
+        cell_min = math.inf
+        for v, (n1, n2, n3) in frames:
+            v0 = pts[v]
+            e1 = (pts[n1][0] - v0[0], pts[n1][1] - v0[1], pts[n1][2] - v0[2])
+            e2 = (pts[n2][0] - v0[0], pts[n2][1] - v0[1], pts[n2][2] - v0[2])
+            e3 = (pts[n3][0] - v0[0], pts[n3][1] - v0[1], pts[n3][2] - v0[2])
+            l1 = math.hypot(*e1)
+            l2 = math.hypot(*e2)
+            l3 = math.hypot(*e3)
+            if min(l1, l2, l3) <= 0.0:
+                cell_min = 0.0
+                break
+            cx = e2[1] * e3[2] - e2[2] * e3[1]
+            cy = e2[2] * e3[0] - e2[0] * e3[2]
+            cz = e2[0] * e3[1] - e2[1] * e3[0]
+            det = e1[0] * cx + e1[1] * cy + e1[2] * cz
+            sj = det / (l1 * l2 * l3)
+            if sj < cell_min:
+                cell_min = sj
+        if math.isfinite(cell_min):
+            mins[fam] = min(mins.get(fam, math.inf), cell_min)
+    return mins
+
+
 def build_mesher_v3_candidate(
     mesh_result,
     *,
-    solver_target: str = "opencourant",
-    mode: str = "conformal",
-    order: int = 1,
-    output_dir: str | Path = ".",
+    solver_target: str | None = None,
+    mode: str | None = None,
+    order: int | None = None,
+    output_dir: str | Path | None = None,
 ) -> MesherV3Candidate:
     """Construct a MesherV3Candidate from a completed V3 MeshResult."""
     native = mesh_result.to_native_mesh(length_unit="mm")
+    resolved_solver = str(solver_target or getattr(mesh_result, "solver_target", "opencourant") or "opencourant")
+    resolved_mode = str(mode or ("tied" if getattr(mesh_result, "ties", ()) else "conformal"))
+    resolved_order = int(order if order is not None else max((cell.order for cell in native.elements), default=1))
+    resolved_out = Path(output_dir) if output_dir is not None else Path(getattr(mesh_result, "msh_path", ".")).parent
     return MesherV3Candidate(
         mesh_result=mesh_result,
         native=native,
-        solver_target=str(solver_target),
-        mode=str(mode),
-        order=int(order),
-        output_dir=Path(output_dir),
+        solver_target=resolved_solver,
+        mode=resolved_mode,
+        order=resolved_order,
+        output_dir=resolved_out,
     )
 
 
@@ -493,10 +550,21 @@ def evaluate_solver_admissibility(native_mesh, *, ko: bool = False) -> dict[str,
                     found.append(fam)
         return found
 
-    # 1. CalculiX 2.21
+    # 1. CalculiX 2.21 (include quadratic native_export mappings: S6/S8/C3D20/C3D15)
+    _ccx_extended = {
+        **_CCX,
+        (9, 2, 2, 6): "S6",
+        (16, 2, 2, 8): "S8",
+        (17, 3, 2, 20): "C3D20",
+        (18, 3, 2, 15): "C3D15",
+    }
     tie_count = len(getattr(native_mesh, "ties", ()) or ()) if native_mesh is not None else 0
-    try:
-        ccx_kinds = require_generated_mesh_support(native_mesh, solver="calculix", version="2.21")
+    ccx_unsupported = _unsupported_families(_ccx_extended)
+    if native_mesh is not None and native_mesh.elements and not ccx_unsupported:
+        ccx_kinds = tuple(sorted({
+            _ccx_extended[(c.element_type, c.dimension, c.order, len(c.node_ids))]
+            for c in native_mesh.elements
+        }))
         tie_note = f", *TIE×{tie_count}" if tie_count else ""
         ccx_info = {
             "passed": True,
@@ -508,8 +576,8 @@ def evaluate_solver_admissibility(native_mesh, *, ko: bool = False) -> dict[str,
                 else f"CalculiX 2.21: Admissible ({', '.join(ccx_kinds)}{tie_note})"
             ),
         }
-    except PrepError:
-        rejected = tuple(_unsupported_families(_CCX))
+    else:
+        rejected = tuple(ccx_unsupported)
         if pyramid_count > 0:
             reason = (
                 f"Pyramid5 천이 요소({pyramid_count:,}개) 미지원"
@@ -531,14 +599,14 @@ def evaluate_solver_admissibility(native_mesh, *, ko: bool = False) -> dict[str,
             "text": f"CalculiX 2.21: {'부적합' if ko else 'Rejected'} — {reason}",
         }
 
-    # 2. OpenCourant / OpenRadioss
-    try:
-        oc_kinds = require_generated_mesh_support(native_mesh, solver="opencourant", version="20261011")
-        require_generated_mesh_support(
-            native_mesh,
-            solver="openradioss",
-            version="2472f27484c2f19c2300d9c18d522b297ce818eb",
-        )
+    # 2. OpenCourant / OpenRadioss (align straight Tet10 adoption support with session _v3_rad)
+    _rad_extended = {**_RAD, (11, 3, 2, 10): "/TETRA10"}
+    rad_unsupported = _unsupported_families(_rad_extended)
+    if native_mesh is not None and native_mesh.elements and not rad_unsupported:
+        oc_kinds = tuple(sorted({
+            _rad_extended[(c.element_type, c.dimension, c.order, len(c.node_ids))]
+            for c in native_mesh.elements
+        }))
         tie_note = f", /INTER/TYPE2×{tie_count}" if tie_count else ""
         rad_info = {
             "passed": True,
@@ -550,8 +618,8 @@ def evaluate_solver_admissibility(native_mesh, *, ko: bool = False) -> dict[str,
                 else f"OpenCourant / OpenRadioss: Admissible ({', '.join(oc_kinds)}{tie_note})"
             ),
         }
-    except PrepError:
-        rejected = tuple(_unsupported_families(_RAD))
+    else:
+        rejected = tuple(rad_unsupported)
         if pyramid_count > 0:
             reason = (
                 f"Pyramid5 천이 요소({pyramid_count:,}개) 미지원"
@@ -2046,9 +2114,15 @@ class MeshCandidateDialog(QDialog):
         ):
             widget.setVisible(v3)
             lbl.setVisible(v3)
-        self.allow_tet_fallback.setVisible(v3)
+        self.allow_tet_fallback.setChecked(False)
+        self.allow_tet_fallback.setVisible(False)
         if v3 or revolved:
             self._sync_source_unit_lock()
+        if v3:
+            mm_idx = self.length.findData("mm")
+            if mm_idx >= 0 and self.length.currentIndex() != mm_idx:
+                with QSignalBlocker(self.length):
+                    self.length.setCurrentIndex(mm_idx)
 
         show_adopt_refs = cad_gmsh or structured or v3
         for widget, lbl in (
@@ -2521,7 +2595,8 @@ class MeshCandidateDialog(QDialog):
                     order,
                     mode,
                     solver_target,
-                    fallback,
+                    False,
+                    cancel_event=self._cancel,
                 )
                 return build_mesher_v3_candidate(
                     res,
@@ -2669,6 +2744,9 @@ class MeshCandidateDialog(QDialog):
 
     def _failed(self, exc):
         stale = getattr(exc, "code", None) in ("document_conflict", "revision_conflict", "document_epoch_conflict")
+        if getattr(exc, "code", None) == "generation_cancelled":
+            self.summary.setText("생성이 취소되었습니다. 모델은 변경되지 않았습니다." if self._ko() else "Generation cancelled. The model is unchanged.")
+            return
         if stale:
             self.candidate = None
             self.quality.setRowCount(0)
@@ -2682,6 +2760,9 @@ class MeshCandidateDialog(QDialog):
         self._running(False)
         if self._closing:
             super().reject()
+            return
+        if getattr(exc, "code", None) == "generation_cancelled":
+            self.summary.setText("생성이 취소되었습니다. 모델은 변경되지 않았습니다." if self._ko() else "Generation cancelled. The model is unchanged.")
             return
         if stale:
             self.summary.setText(
@@ -2802,6 +2883,11 @@ class MeshCandidateDialog(QDialog):
         self.source_kind.blockSignals(False)
         self._clear_divisions()
         self._source_controls()
+        if v3:
+            mm_idx = self.length.findData("mm")
+            if mm_idx >= 0 and self.length.currentIndex() != mm_idx:
+                with QSignalBlocker(self.length):
+                    self.length.setCurrentIndex(mm_idx)
         self.candidate = candidate
         self._stamp = self.session.describe()
         self._fill_references()
@@ -2856,9 +2942,11 @@ class MeshCandidateDialog(QDialog):
 
             rows = []
             if v3:
-                sj_txt = f"{candidate.min_scaled_jacobian:.4f}" if candidate.min_scaled_jacobian is not None else "—"
+                fam_sj = _family_min_scaled_jacobians(native)
+                fallback_sj = f"{candidate.min_scaled_jacobian:.4f}" if candidate.min_scaled_jacobian is not None else "—"
                 for fam, cnt in metrics["family_counts"].items():
                     if cnt > 0:
+                        sj_txt = f"{fam_sj[fam]:.4f}" if fam in fam_sj else (fallback_sj if len([1 for v in metrics["family_counts"].values() if v > 0]) == 1 else "—")
                         rows.append((fam, f"{cnt:,}", sj_txt, "—"))
             elif isinstance(candidate, HybridHexCoreCandidate):
                 for fam_key, qrow in candidate.quality.items():
@@ -3091,7 +3179,8 @@ class MeshCandidateDialog(QDialog):
         if not self._candidate_supports_session_adoption():
             return False
         try:
-            mesh = self.candidate.to_native_mesh(length_unit=self.length.currentData())
+            length_val = "mm" if isinstance(self.candidate, MesherV3Candidate) else self.length.currentData()
+            mesh = self.candidate.to_native_mesh(length_unit=length_val)
             replaced = self._selected_parts()
             material, section = self.material.currentData(), self.section.currentData()
             stamp = dict(self._stamp)
@@ -3125,7 +3214,8 @@ class MeshCandidateDialog(QDialog):
             current = self.session.describe()
             if any(current[key] != self._stamp[key] for key in ("document_id", "revision", "document_epoch")):
                 raise PrepError("document_conflict", "The model changed. Reopen the candidate before reviewing replacement.")
-            mesh = self.candidate.to_native_mesh(length_unit=self.length.currentData())
+            length_val = "mm" if isinstance(self.candidate, MesherV3Candidate) else self.length.currentData()
+            mesh = self.candidate.to_native_mesh(length_unit=length_val)
             parts, material, section = self._selected_parts(), self.material.currentData(), self.section.currentData()
         except Exception as exc:
             self._show_error(exc)

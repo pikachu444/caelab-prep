@@ -76,10 +76,16 @@ def _physical_parts(gmsh, plan):
 
 
 def generate(step_path, output_dir, target_size, order, mode, solver_target, allow_tet_fallback,
-             *, expected_dimension=None):
+             *, expected_dimension=None, cancel_event=None):
     step = Path(step_path).resolve()
     out = Path(output_dir).resolve()
     _validate(step, target_size, order, mode, solver_target, allow_tet_fallback)
+
+    def _check_cancel():
+        if cancel_event is not None and cancel_event.is_set():
+            raise PrepError("generation_cancelled", "Mesh generation cancelled.")
+
+    _check_cancel()
 
     import gmsh
     from .boundary_layer import fill_residual
@@ -113,18 +119,23 @@ def generate(step_path, output_dir, target_size, order, mode, solver_target, all
                 raise PrepError("solver_element_unsupported", "OpenCourant shell export requires linear elements")
             cad_volume = sum(model.occ.getMass(3, tag) for _, tag in model.getEntities(3))
             plan = prepare_geometry(gmsh, target_size, mode, solver_target, step=step)
+            _check_cancel()
             if plan.residual_volumes and mode == "conformal" and solver_target == "opencourant":
                 raise PrepError("solver_element_unsupported", "A residual OpenCourant volume requires tied mode")
             if plan.residual_volumes and not (plan.prisms or plan.curved):
                 from .residual_surface import open_periodic_charts
                 plan = open_periodic_charts(gmsh, plan)
+            _check_cancel()
             zone_interfaces = mesh_zones(gmsh, plan) or ()
+            _check_cancel()
             skins = []
             for volume in plan.residual_volumes:
+                _check_cancel()
                 skin = fill_residual(gmsh, volume, target_size, mode, solver_target)
                 if skin is not None:
                     skins.append(skin)
             parts = _physical_parts(gmsh, plan)
+            _check_cancel()
             if order == 2:
                 if plan.curved or plan.ported:
                     from .pipe_skin import elevate as elevate_curved
@@ -132,6 +143,7 @@ def generate(step_path, output_dir, target_size, order, mode, solver_target, all
                 else:
                     elevate(gmsh)
                 repair_interior(gmsh)
+            _check_cancel()
             ties = tuple(skin if isinstance(skin, TieSurface) else skin.resolve(gmsh)
                          for skin in (*zone_interfaces, *skins))
             if mode == "tied" and len(parts) > 1 and not plan.shell:
@@ -143,6 +155,7 @@ def generate(step_path, output_dir, target_size, order, mode, solver_target, all
             if mode == "tied" and not ties:
                 raise PrepError("missing_tie_interface", "No independent tie interface on this model")
             audit_incidence(gmsh, ties)
+            _check_cancel()
             gmsh.write(str(staged))
             model.add("published")
             gmsh.merge(str(staged))
@@ -151,6 +164,7 @@ def generate(step_path, output_dir, target_size, order, mode, solver_target, all
                                    cad_volume=cad_volume, mesh_volume=mesh_volume, min_scaled_jacobian=minimum)
         finally:
             gmsh.finalize()
+        _check_cancel()
         if order == 2:
             audit = subprocess.run([sys.executable, "-m", __package__ + ".quality_audit",
                                     str(staged), solver_target, str(order), str(target_size)],
@@ -158,5 +172,6 @@ def generate(step_path, output_dir, target_size, order, mode, solver_target, all
             if audit.returncode:
                 raise PrepError("mesh_reopen_failed", "Quadratic mesh failed independent file audit",
                                 {"diagnostic": audit.stderr.strip()})
+        _check_cancel()
         os.link(staged, published)
     return result

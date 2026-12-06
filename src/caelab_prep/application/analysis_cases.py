@@ -207,7 +207,7 @@ class AnalysisCaseCommands:
             group_pairs = {("GRNOD", "NODE"), *ELEMENT_GROUP_PAIRS}
             neutral_pairs = {("MAT", "LAW1"), ("MAT", "ELAST"), ("MAT", "LAW36"), ("MAT", "PLAS_TAB"),
                 ("PROP", "BEAM"), ("PROP", "TYPE3"), ("PROP", "TRUSS"), ("PROP", "TYPE2"), ("SKEW", "FIX"), ("PROP", "SHELL"), ("PROP", "TYPE1"),
-                *(("PROP", family) for family in TYPE14_PROPERTIES), ("SURF", "PART")}
+                *(("PROP", family) for family in TYPE14_PROPERTIES), ("SURF", "PART"), ("SURF", "SEG"), ("INTER", "TYPE2")}
             unsupported = []
             conditions = []
             parts = {}

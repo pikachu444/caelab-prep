@@ -573,8 +573,19 @@ def validate_native_mesh(native_mesh: NativeMesh) -> NativeMesh:
 
 def _validate_mesher_v3_native_mesh(native_mesh: NativeMesh) -> NativeMesh:
     """Validate a Mesher V3 NativeMesh DTO before PrepSession adoption."""
+    def _single_line_text(val: object, label: str) -> str:
+        if not isinstance(val, str) or any(ch in val for ch in ("\r", "\n", "\x00")):
+            raise PrepError("invalid_native_mesh", f"Mesher V3 {label} must be single-line text.")
+        return val
+
     if native_mesh.length_unit != "mm" or native_mesh.groups:
         raise PrepError("invalid_native_mesh", "Mesher V3 meshes require mm coordinates and no source groups.")
+    _single_line_text(native_mesh.mesh_uuid, "mesh_uuid")
+    if native_mesh.geometry_resource_uuid is not None:
+        _single_line_text(native_mesh.geometry_resource_uuid, "geometry_resource_uuid")
+    for asset in native_mesh.assets:
+        _single_line_text(asset.kind, "asset kind")
+        _single_line_text(asset.sha256, "asset sha256")
     if not native_mesh.nodes or not native_mesh.elements or not native_mesh.parts:
         raise PrepError("invalid_native_mesh", "Mesher V3 meshes require nonempty nodes, elements, and parts.")
     node_ids: set[int] = set()
@@ -585,14 +596,21 @@ def _validate_mesher_v3_native_mesh(native_mesh: NativeMesh) -> NativeMesh:
             raise PrepError("invalid_native_mesh", "Mesher V3 requires distinct positive node IDs and finite 3D coordinates.")
         node_ids.add(node.id)
     seen_parts: dict[str, set[int]] = {}
+    part_dims: dict[str, int] = {}
     for part in native_mesh.parts:
-        if not isinstance(part.uuid, str) or not part.uuid or part.uuid in seen_parts or not part.element_ids:
-            raise PrepError("invalid_native_mesh", "Mesher V3 requires distinct nonempty parts.")
+        _single_line_text(part.uuid, "part uuid")
+        _single_line_text(part.name, "part name")
+        if (not part.uuid or part.uuid in seen_parts or not part.element_ids
+                or type(part.dimension) is not int or part.dimension not in (2, 3)
+                or any(type(eid) is not int or eid <= 0 for eid in part.element_ids)):
+            raise PrepError("invalid_native_mesh", "Mesher V3 requires distinct nonempty valid parts.")
         seen_parts[part.uuid] = set(part.element_ids)
+        part_dims[part.uuid] = part.dimension
         if len(seen_parts[part.uuid]) != len(part.element_ids):
             raise PrepError("invalid_native_mesh", "Mesher V3 part element_ids must be distinct.")
     used_nodes: set[int] = set()
     elem_types: dict[int, int] = {}
+    elem_nodes: dict[int, tuple[int, ...]] = {}
     for cell in native_mesh.elements:
         if type(cell.id) is not int or cell.id <= 0 or cell.id in elem_types:
             raise PrepError("invalid_native_mesh", "Mesher V3 element IDs must be distinct positive integers.")
@@ -601,22 +619,47 @@ def _validate_mesher_v3_native_mesh(native_mesh: NativeMesh) -> NativeMesh:
             raise PrepError("solver_element_unsupported", f"Unsupported V3 element type {cell.element_type}.")
         if (cell.dimension, cell.order, len(cell.node_ids)) != (family.dimension, family.order, family.width):
             raise PrepError("invalid_native_mesh", f"Malformed Mesher V3 connectivity for element {cell.id}.")
-        if len(set(cell.node_ids)) != len(cell.node_ids) or not node_ids.issuperset(cell.node_ids):
-            raise PrepError("invalid_native_mesh", f"Missing or duplicate node references in element {cell.id}.")
-        if cell.part_uuid not in seen_parts or cell.id not in seen_parts[cell.part_uuid]:
-            raise PrepError("invalid_native_mesh", f"Element {cell.id} disagrees with Mesher V3 part ownership.")
+        if any(type(nid) is not int for nid in cell.node_ids) or len(set(cell.node_ids)) != len(cell.node_ids) or not node_ids.issuperset(cell.node_ids):
+            raise PrepError("invalid_native_mesh", f"Missing, bool, or duplicate node references in element {cell.id}.")
+        if cell.part_uuid not in seen_parts or cell.id not in seen_parts[cell.part_uuid] or part_dims[cell.part_uuid] != family.dimension:
+            raise PrepError("invalid_native_mesh", f"Element {cell.id} disagrees with Mesher V3 part ownership or dimension.")
         seen_parts[cell.part_uuid].remove(cell.id)
         elem_types[cell.id] = cell.element_type
+        elem_nodes[cell.id] = cell.node_ids
         used_nodes.update(cell.node_ids)
     if any(seen_parts.values()):
         raise PrepError("invalid_native_mesh", "Mesher V3 part element_ids include missing elements.")
+    hex_faces = ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7))
+    seen_tie_pairs: set[tuple[int, int, int]] = set()
+    seen_tie_sigs: set[tuple[frozenset[int], frozenset[tuple[int, int]]]] = set()
     for tie in native_mesh.ties:
         if (not tie.slave_node_tags or not tie.master_element_sides
+                or any(type(n) is not int for n in tie.slave_node_tags)
+                or len(set(tie.slave_node_tags)) != len(tie.slave_node_tags)
                 or not used_nodes.issuperset(tie.slave_node_tags)):
-            raise PrepError("invalid_native_mesh", "Mesher V3 tie surface has empty sides or unknown slave nodes.")
-        for eid, side in tie.master_element_sides:
+            raise PrepError("invalid_native_mesh", "Mesher V3 tie surface has empty sides, duplicates, or unknown slave nodes.")
+        slave_set = set(tie.slave_node_tags)
+        seen_local_masters: set[tuple[int, int]] = set()
+        for entry in tie.master_element_sides:
+            if not isinstance(entry, tuple) or len(entry) != 2:
+                raise PrepError("invalid_native_mesh", "Mesher V3 tie surface master entries must be (element_id, side) pairs.")
+            eid, side = entry
             if type(eid) is not int or type(side) is not int or elem_types.get(eid) not in (5, 17) or not 1 <= side <= 6:
                 raise PrepError("invalid_native_mesh", "Mesher V3 tie surface master must reference brick faces 1..6.")
+            if (eid, side) in seen_local_masters:
+                raise PrepError("invalid_native_mesh", "Mesher V3 tie surface repeats the same master facet.")
+            seen_local_masters.add((eid, side))
+            master_nodes = {elem_nodes[eid][k] for k in hex_faces[side - 1]}
+            if slave_set & master_nodes or slave_set & set(elem_nodes[eid]):
+                raise PrepError("invalid_native_mesh", "Mesher V3 tie surface cannot tie a brick node to its own element.")
+            for sn in slave_set:
+                if (sn, eid, side) in seen_tie_pairs:
+                    raise PrepError("invalid_native_mesh", "Mesher V3 tie surfaces duplicate a node-to-face tie.")
+                seen_tie_pairs.add((sn, eid, side))
+        sig = (frozenset(slave_set), frozenset(seen_local_masters))
+        if sig in seen_tie_sigs:
+            raise PrepError("invalid_native_mesh", "Mesher V3 contains duplicate tie definitions.")
+        seen_tie_sigs.add(sig)
     return native_mesh
 
 

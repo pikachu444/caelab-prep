@@ -689,6 +689,13 @@ class PrepSession(AnalysisCaseCommands, SourceModelCommands, ModelRelationComman
                         raise PrepError("incompatible_property",
                                         "Mixed 2D/3D adoption requires separate shell and solid property assignments.")
             has_tet10 = any(cell.kind == "tetra10" for cell in native_mesh.elements)
+            if mesher_v3 and has_tet10:
+                part_elem_types: dict[str, set[int]] = {}
+                for cell in native_mesh.elements:
+                    part_elem_types.setdefault(cell.part_uuid, set()).add(cell.element_type)
+                for ptypes in part_elem_types.values():
+                    if 11 in ptypes and ptypes != {11}:
+                        raise PrepError("incompatible_property", "Tet10 requires a separate PART from other solid families.")
             tetra10 = bool(native_mesh.elements) and all(cell.kind == "tetra10" for cell in native_mesh.elements)
             if tetra10 or (mesher_v3 and has_tet10):
                 if (not mesher_v3 and native_mesh.source_kind != "standalone_msh") or material_card.keyword.upper().split("/")[2] not in ("LAW1", "ELAST"):
@@ -765,6 +772,12 @@ class PrepSession(AnalysisCaseCommands, SourceModelCommands, ModelRelationComman
                     raise PrepError("native_precision", "Native field rounding would violate the structured mesh admission limits.",
                                     {"reason": exc.code, **exc.details}) from exc
             elif mesher_v3:
+                from .mesh_candidates import _cross, _sub
+
+                _hex_corners = (
+                    (0, (1, 3, 4)), (1, (2, 0, 5)), (2, (3, 1, 6)), (3, (0, 2, 7)),
+                    (4, (7, 5, 0)), (5, (4, 6, 1)), (6, (5, 7, 2)), (7, (6, 4, 3)),
+                )
                 for cell in native_mesh.elements:
                     pts = [encoded_coordinates[node] for node in cell.node_ids]
                     if len(set(pts)) != len(pts) or any(not math.isfinite(c) for p in pts for c in p):
@@ -775,6 +788,29 @@ class PrepSession(AnalysisCaseCommands, SourceModelCommands, ModelRelationComman
                         if report["problem"]:
                             raise PrepError("native_precision", "Native coordinates violate the straight Tet10 profile.",
                                             {"element_id": cell.id, "reason": report["problem"]})
+                    elif cell.element_type == 5:
+                        for v, (n1, n2, n3) in _hex_corners:
+                            e1 = _sub(pts[n1], pts[v])
+                            e2 = _sub(pts[n2], pts[v])
+                            e3 = _sub(pts[n3], pts[v])
+                            l1, l2, l3 = math.hypot(*e1), math.hypot(*e2), math.hypot(*e3)
+                            if min(l1, l2, l3) <= 1e-12:
+                                raise PrepError("native_precision", "Native field rounding degenerated a V3 brick element.", {"element_id": cell.id})
+                            det = sum(a * b for a, b in zip(e1, _cross(e2, e3)))
+                            sj = det / (l1 * l2 * l3)
+                            if not math.isfinite(sj) or sj <= 1e-6:
+                                raise PrepError("native_precision", "Native field rounding inverted or degenerated a V3 brick element.", {"element_id": cell.id})
+                    elif cell.element_type == 3:
+                        n0 = _cross(_sub(pts[1], pts[0]), _sub(pts[3], pts[0]))
+                        n0_len = math.hypot(*n0)
+                        if not math.isfinite(n0_len) or n0_len <= 1e-12:
+                            raise PrepError("native_precision", "Native field rounding degenerated a V3 quad shell element.", {"element_id": cell.id})
+                        for tri_idx in ((0, 1, 2), (0, 2, 3), (1, 2, 3), (3, 0, 1)):
+                            tri_pts = [pts[k] for k in tri_idx]
+                            q, area, norm_area = triangle_quality(tri_pts)
+                            tri_n = _cross(_sub(tri_pts[1], tri_pts[0]), _sub(tri_pts[2], tri_pts[0]))
+                            if not all(math.isfinite(v) for v in (q, area, norm_area)) or norm_area <= 1e-12 or sum(a * b for a, b in zip(tri_n, n0)) <= 0.0:
+                                raise PrepError("native_precision", "Native field rounding inverted or degenerated a V3 quad shell element.", {"element_id": cell.id})
                     elif cell.element_type in (2, 4):
                         q, measure, normalized = (triangle_quality(pts) if cell.element_type == 2 else tetrahedron_quality(pts))
                         if not all(math.isfinite(v) for v in (q, measure, normalized)) or normalized <= 1e-12:
@@ -836,8 +872,14 @@ class PrepSession(AnalysisCaseCommands, SourceModelCommands, ModelRelationComman
                 brick_nodes = {cell.id: cell.node_ids for cell in native_mesh.elements if cell.element_type == 5}
                 ns_used = {}
                 for ns in ("GRNOD", "SURF", "INTER"):
-                    ns_used[ns] = {identity[1] for card in self.list_cards()
-                                   if (identity := native_identity(card["keyword"])) and identity[0] == ns}
+                    used_ns: set[int] = set()
+                    for card in self.list_cards():
+                        kw_words = card["keyword"].strip().upper().split("/")
+                        if (identity := native_identity(card["keyword"])) and identity[0] == ns:
+                            used_ns.add(identity[1])
+                        elif len(kw_words) > 3 and kw_words[1] == ns and kw_words[-1].isdigit():
+                            used_ns.add(int(kw_words[-1]))
+                    ns_used[ns] = used_ns
                 def _alloc(ns):
                     nxt = 1
                     while nxt in ns_used[ns]:

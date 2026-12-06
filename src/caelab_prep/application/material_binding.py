@@ -225,7 +225,9 @@ class MaterialBindingManager:
         with self.session._lock:
             current = self._validate_handle(handle)
             profile_table = {(_PROFILE_ID, _PROFILE_REVISION): "radioss_law1_elastic"}
-            if type(profile_revision) is not int or (profile_id, profile_revision) not in profile_table:
+            if not isinstance(profile_id, str) or not profile_id or type(profile_revision) is not int:
+                raise PrepError("invalid_request", "Provide a valid string profile_id and integer profile_revision.")
+            if (profile_id, profile_revision) not in profile_table:
                 raise PrepError("UNSUPPORTED_ATOMIC_APPLY", "The requested profile and revision have no registered live binding.")
             if not isinstance(curves, (list, tuple)):
                 raise PrepError("invalid_request", "Curves must be a sequence.")
