@@ -207,7 +207,7 @@ class AnalysisCaseCommands:
             group_pairs = {("GRNOD", "NODE"), *ELEMENT_GROUP_PAIRS}
             neutral_pairs = {("MAT", "LAW1"), ("MAT", "ELAST"), ("MAT", "LAW36"), ("MAT", "PLAS_TAB"),
                 ("PROP", "BEAM"), ("PROP", "TYPE3"), ("PROP", "TRUSS"), ("PROP", "TYPE2"), ("SKEW", "FIX"), ("PROP", "SHELL"), ("PROP", "TYPE1"),
-                *(("PROP", family) for family in TYPE14_PROPERTIES), ("SURF", "PART")}
+                *(("PROP", family) for family in TYPE14_PROPERTIES), ("SURF", "PART"), ("SURF", "SEG"), ("INTER", "TYPE2")}
             unsupported = []
             conditions = []
             parts = {}
@@ -218,17 +218,96 @@ class AnalysisCaseCommands:
                 raise PrepError("invalid_deck", "Case export requires valid native node and element rows.",
                                 {"diagnostics": malformed})
             cells_by_part = self._projection_index["all_cells_by_part"]
+            rendered_by_resource = {}
             for item in self.list_cards():
                 words = item["keyword"].upper().strip("/").split("/")
+                pair = tuple(words[:2])
                 if condition_kind(item["keyword"]): conditions.append(item["id"])
                 elif words[0] == "PART" and (native_part := self._native_part_id(item["keyword"])) in cells_by_part:
                     parts.setdefault(native_part, []).append(item["id"])
-                elif tuple(words[:2]) in group_pairs:
+                elif pair in group_pairs:
                     diagnostics = self.group_members(item["id"])["diagnostics"]
                     if diagnostics:
                         raise PrepError("invalid_reference", "A native group has unresolved targets.",
                                         {"card_id": item["id"], "diagnostics": diagnostics})
-                elif words[0] not in neutral_roots and tuple(words[:2]) not in neutral_pairs:
+                elif pair == ("INTER", "TYPE2"):
+                    res = self._find_card(item["id"])
+                    c_obj = res.card(item["id"])
+                    if res.id not in rendered_by_resource:
+                        rendered_by_resource[res.id] = res.render().decode("latin1").splitlines()
+                    c_rows = [rendered_by_resource[res.id][i] for i in c_obj.data if not rendered_by_resource[res.id][i].lstrip().startswith("#")]
+                    if len(c_rows) < 2:
+                        raise PrepError("invalid_reference", "Tied interface /INTER/TYPE2 is missing its target row.", {"card_id": item["id"]})
+                    try:
+                        gid = int(c_rows[1][0:10].strip() or "0")
+                        sid = int(c_rows[1][10:20].strip() or "0")
+                    except ValueError:
+                        raise PrepError("invalid_reference", "Tied interface /INTER/TYPE2 has malformed target IDs.", {"card_id": item["id"]}) from None
+                    if gid <= 0 or sid <= 0:
+                        raise PrepError("invalid_reference", "Tied interface /INTER/TYPE2 requires positive GRNOD and SURF IDs.", {"card_id": item["id"]})
+                    g_matches = self._native_matches("GRNOD", gid)
+                    if len(g_matches) != 1:
+                        raise PrepError("dangling_reference" if not g_matches else "ambiguous_reference",
+                                        "Tied interface /INTER/TYPE2 secondary GRNOD target cannot be resolved uniquely.",
+                                        {"card_id": item["id"], "native_id": gid})
+                    self._group_reference(g_matches[0]["id"])
+                    s_matches = self._native_matches("SURF", sid)
+                    if len(s_matches) != 1:
+                        raise PrepError("dangling_reference" if not s_matches else "ambiguous_reference",
+                                        "Tied interface /INTER/TYPE2 main SURF target cannot be resolved uniquely.",
+                                        {"card_id": item["id"], "native_id": sid})
+                    if s_matches[0]["keyword"].upper().startswith("/SURF/PART/"):
+                        self._surface_reference(s_matches[0]["id"])
+                elif pair == ("SURF", "SEG"):
+                    res = self._find_card(item["id"])
+                    c_obj = res.card(item["id"])
+                    if res.id not in rendered_by_resource:
+                        rendered_by_resource[res.id] = res.render().decode("latin1").splitlines()
+                    c_rows = [rendered_by_resource[res.id][i] for i in c_obj.data if not rendered_by_resource[res.id][i].lstrip().startswith("#")]
+                    if len(c_rows) < 2:
+                        raise PrepError("invalid_reference", "Segment surface /SURF/SEG contains no facets.", {"card_id": item["id"]})
+                    self._ensure_projection()
+                    node_res = self._projection_cache["node_resources"]
+                    node_coords = dict(zip(projection["node_ids"], projection["points"]))
+                    for seg_row in c_rows[1:]:
+                        try:
+                            raw_seg_id = seg_row[0:10].strip()
+                            seg_id = int(raw_seg_id) if raw_seg_id else None
+                            seg_nodes = [int(seg_row[pos:pos + 10].strip() or "0") for pos in (10, 20, 30, 40)]
+                        except ValueError:
+                            raise PrepError("invalid_reference", "Segment surface /SURF/SEG has malformed segment fields.", {"card_id": item["id"]}) from None
+                        if (seg_id is not None and seg_id <= 0) or any(n <= 0 for n in seg_nodes[:3]) or seg_nodes[3] < 0:
+                            raise PrepError("invalid_reference", "Segment surface /SURF/SEG requires valid segment and node IDs.", {"card_id": item["id"]})
+                        active_nodes = [n for n in seg_nodes if n > 0]
+                        if len(set(active_nodes)) != len(active_nodes):
+                            raise PrepError("invalid_reference", "Segment surface /SURF/SEG facet cannot repeat a node.", {"card_id": item["id"]})
+                        for nid in active_nodes:
+                            if len(node_res.get(nid, ())) != 1:
+                                raise PrepError("dangling_reference" if not node_res.get(nid) else "ambiguous_reference",
+                                                "Segment surface /SURF/SEG references an unresolved node.",
+                                                {"card_id": item["id"], "node_id": nid})
+                        pts = [node_coords[nid] for nid in active_nodes]
+                        if len(pts) == 3:
+                            from .mesh_candidates import triangle_quality
+                            q, _area, norm_area = triangle_quality(pts)
+                            if not math.isfinite(norm_area) or norm_area <= 1e-12:
+                                raise PrepError("invalid_reference", "Segment surface /SURF/SEG triangular facet has zero area.", {"card_id": item["id"]})
+                        else:
+                            from .mesh_candidates import _cross, _sub, triangle_quality
+                            e01, e03 = _sub(pts[1], pts[0]), _sub(pts[3], pts[0])
+                            l01, l03 = math.hypot(*e01), math.hypot(*e03)
+                            n0 = _cross(e01, e03)
+                            n0_len = math.hypot(*n0)
+                            if min(l01, l03) <= 0.0 or not math.isfinite(n0_len) or n0_len <= 1e-12 * l01 * l03:
+                                raise PrepError("invalid_reference", "Segment surface /SURF/SEG quad facet has zero area.", {"card_id": item["id"]})
+                            for tri_idx in ((0, 1, 2), (0, 2, 3), (1, 2, 3), (3, 0, 1)):
+                                tri_pts = [pts[k] for k in tri_idx]
+                                _q, _a, norm_area = triangle_quality(tri_pts)
+                                tri_n = _cross(_sub(tri_pts[1], tri_pts[0]), _sub(tri_pts[2], tri_pts[0]))
+                                tri_n_len = math.hypot(*tri_n)
+                                if not math.isfinite(norm_area) or norm_area <= 1e-12 or tri_n_len <= 0.0 or sum(a * b for a, b in zip(tri_n, n0)) <= 1e-6 * tri_n_len * n0_len:
+                                    raise PrepError("invalid_reference", "Segment surface /SURF/SEG quad facet is degenerate or inverted.", {"card_id": item["id"]})
+                elif words[0] not in neutral_roots and pair not in neutral_pairs:
                     unsupported.append(item)
             if unsupported:
                 raise PrepError("case_activation_scope_unknown", "Case export cannot prove the activation semantics of these native cards; source text is retained.", {"cards": unsupported})

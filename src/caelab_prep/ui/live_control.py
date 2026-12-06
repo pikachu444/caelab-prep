@@ -190,7 +190,7 @@ class LiveControl(QObject):
         if method.startswith("jobs."): return self._job_request(method, params)
         if method == "material.prepare_apply":
             self._keys(params, ("handle", "target", "profile_id", "profile_revision", "parameters", "curves", "evaluation_digest"),
-                       ("candidate_hashes", *PROVENANCE_KEYS))
+                       ("axes", "candidate_hashes", *PROVENANCE_KEYS))
             with self.session._lock:
                 self._guard(params["handle"])
                 return self._material_binding.prepare_apply(**params)

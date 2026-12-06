@@ -133,14 +133,205 @@ def _cell_projection_entry(cell) -> tuple[str | None, tuple[int, ...] | list[int
 
 
 def _unwrap_native_mesh(candidate):
+    from ..adapters.mesher_v3.native_export import MeshResult
     from ..application.mesh_candidates import NativeMesh
 
     if isinstance(candidate, NativeMesh):
         return candidate
+    if isinstance(candidate, MeshResult):
+        return candidate.to_native_mesh()
     native = getattr(candidate, "native", None)
     if isinstance(native, NativeMesh):
         return native
     return None
+
+
+@dataclass(frozen=True)
+class MesherV3Candidate:
+    """Verified V3 Zone/MultiZone candidate wrapping MeshResult for preview, readout, and PrepSession adoption."""
+
+    mesh_result: object
+    native: object
+    solver_target: str
+    mode: str
+    order: int
+    output_dir: Path
+
+    @property
+    def mesh_uuid(self) -> str:
+        return self.native.mesh_uuid
+
+    @property
+    def geometry_resource_uuid(self) -> str | None:
+        return None
+
+    @property
+    def dimension(self) -> int:
+        return self.native.dimension
+
+    @property
+    def length_unit(self) -> str:
+        return self.native.length_unit
+
+    @property
+    def nodes(self):
+        return self.native.nodes
+
+    @property
+    def cells(self):
+        return self.native.elements
+
+    @property
+    def parts(self):
+        return self.native.parts
+
+    @property
+    def assets(self):
+        return self.native.assets
+
+    @property
+    def ties(self):
+        return self.native.ties
+
+    @property
+    def cad_volume(self) -> float | None:
+        return getattr(self.mesh_result, "cad_volume", None)
+
+    @property
+    def mesh_volume(self) -> float | None:
+        return getattr(self.mesh_result, "mesh_volume", None)
+
+    @property
+    def min_scaled_jacobian(self) -> float | None:
+        return getattr(self.mesh_result, "min_scaled_jacobian", None)
+
+    def to_native_mesh(self, *, length_unit=None):
+        from ..cae_core.errors import PrepError
+
+        if length_unit not in (None, "mm"):
+            raise PrepError("unit_mismatch", "V3 STEP coordinates are in mm.")
+        return self.native
+
+
+def _family_min_scaled_jacobians(native_mesh) -> dict[str, float]:
+    """Compute per-family minimum scaled Jacobian for solid and shell families on a NativeMesh."""
+    if native_mesh is None:
+        return {}
+    coords = {n.id: n.xyz for n in native_mesh.nodes}
+    mins: dict[str, float] = {}
+    hex_corners = (
+        (0, (1, 3, 4)), (1, (2, 0, 5)), (2, (3, 1, 6)), (3, (0, 2, 7)),
+        (4, (7, 5, 0)), (5, (4, 6, 1)), (6, (5, 7, 2)), (7, (6, 4, 3)),
+    )
+    wedge_corners = (
+        (0, (1, 2, 3)), (1, (2, 0, 4)), (2, (0, 1, 5)),
+        (3, (5, 4, 0)), (4, (3, 5, 1)), (5, (4, 3, 2)),
+    )
+    tet_corners = ((0, (1, 2, 3)), (1, (2, 0, 3)), (2, (0, 1, 3)), (3, (1, 0, 2)))
+    quad_corners = ((0, (1, 3)), (1, (2, 0)), (2, (3, 1)), (3, (0, 2)))
+    tri_corners = ((0, (1, 2)), (1, (2, 0)), (2, (0, 1)))
+    inv_sin60 = 2.0 / math.sqrt(3.0)
+    for cell in native_mesh.elements:
+        spec = _CELL_FAMILY_BY_GMSH.get((cell.dimension, cell.element_type, cell.order, len(cell.node_ids)))
+        if spec is None or cell.dimension not in (2, 3):
+            continue
+        fam = spec[1]
+        pts = [coords[nid] for nid in cell.node_ids]
+        cell_min = math.inf
+        if cell.dimension == 2 and cell.element_type in (3, 16):
+            r1 = (pts[1][0] - pts[0][0], pts[1][1] - pts[0][1], pts[1][2] - pts[0][2])
+            r2 = (pts[3][0] - pts[0][0], pts[3][1] - pts[0][1], pts[3][2] - pts[0][2])
+            nx = r1[1] * r2[2] - r1[2] * r2[1]
+            ny = r1[2] * r2[0] - r1[0] * r2[2]
+            nz = r1[0] * r2[1] - r1[1] * r2[0]
+            n_len = math.hypot(nx, ny, nz)
+            if n_len <= 0.0:
+                cell_min = 0.0
+            else:
+                nu = (nx / n_len, ny / n_len, nz / n_len)
+                for v, (n1, n2) in quad_corners:
+                    v0 = pts[v]
+                    e1 = (pts[n1][0] - v0[0], pts[n1][1] - v0[1], pts[n1][2] - v0[2])
+                    e2 = (pts[n2][0] - v0[0], pts[n2][1] - v0[1], pts[n2][2] - v0[2])
+                    l1, l2 = math.hypot(*e1), math.hypot(*e2)
+                    if min(l1, l2) <= 0.0:
+                        cell_min = 0.0
+                        break
+                    cx = e1[1] * e2[2] - e1[2] * e2[1]
+                    cy = e1[2] * e2[0] - e1[0] * e2[2]
+                    cz = e1[0] * e2[1] - e1[1] * e2[0]
+                    sj = (cx * nu[0] + cy * nu[1] + cz * nu[2]) / (l1 * l2)
+                    if sj < cell_min:
+                        cell_min = sj
+        elif cell.dimension == 2 and cell.element_type in (2, 9):
+            for v, (n1, n2) in tri_corners:
+                v0 = pts[v]
+                e1 = (pts[n1][0] - v0[0], pts[n1][1] - v0[1], pts[n1][2] - v0[2])
+                e2 = (pts[n2][0] - v0[0], pts[n2][1] - v0[1], pts[n2][2] - v0[2])
+                l1, l2 = math.hypot(*e1), math.hypot(*e2)
+                if min(l1, l2) <= 0.0:
+                    cell_min = 0.0
+                    break
+                cx = e1[1] * e2[2] - e1[2] * e2[1]
+                cy = e1[2] * e2[0] - e1[0] * e2[2]
+                cz = e1[0] * e2[1] - e1[1] * e2[0]
+                sj = min(1.0, inv_sin60 * math.hypot(cx, cy, cz) / (l1 * l2))
+                if sj < cell_min:
+                    cell_min = sj
+        else:
+            if cell.element_type in (5, 17):
+                frames = hex_corners
+            elif cell.element_type in (6, 18):
+                frames = wedge_corners
+            elif cell.element_type in (4, 11):
+                frames = tet_corners
+            else:
+                continue
+            for v, (n1, n2, n3) in frames:
+                v0 = pts[v]
+                e1 = (pts[n1][0] - v0[0], pts[n1][1] - v0[1], pts[n1][2] - v0[2])
+                e2 = (pts[n2][0] - v0[0], pts[n2][1] - v0[1], pts[n2][2] - v0[2])
+                e3 = (pts[n3][0] - v0[0], pts[n3][1] - v0[1], pts[n3][2] - v0[2])
+                l1 = math.hypot(*e1)
+                l2 = math.hypot(*e2)
+                l3 = math.hypot(*e3)
+                if min(l1, l2, l3) <= 0.0:
+                    cell_min = 0.0
+                    break
+                cx = e2[1] * e3[2] - e2[2] * e3[1]
+                cy = e2[2] * e3[0] - e2[0] * e3[2]
+                cz = e2[0] * e3[1] - e2[1] * e3[0]
+                det = e1[0] * cx + e1[1] * cy + e1[2] * cz
+                sj = det / (l1 * l2 * l3)
+                if sj < cell_min:
+                    cell_min = sj
+        if math.isfinite(cell_min):
+            mins[fam] = min(mins.get(fam, math.inf), cell_min)
+    return mins
+
+
+def build_mesher_v3_candidate(
+    mesh_result,
+    *,
+    solver_target: str | None = None,
+    mode: str | None = None,
+    order: int | None = None,
+    output_dir: str | Path | None = None,
+) -> MesherV3Candidate:
+    """Construct a MesherV3Candidate from a completed V3 MeshResult."""
+    native = mesh_result.to_native_mesh(length_unit="mm")
+    resolved_solver = str(solver_target or getattr(mesh_result, "solver_target", "opencourant") or "opencourant")
+    resolved_mode = str(mode or ("tied" if getattr(mesh_result, "ties", ()) else "conformal"))
+    resolved_order = int(order if order is not None else max((cell.order for cell in native.elements), default=1))
+    resolved_out = Path(output_dir) if output_dir is not None else Path(getattr(mesh_result, "msh_path", ".")).parent
+    return MesherV3Candidate(
+        mesh_result=mesh_result,
+        native=native,
+        solver_target=resolved_solver,
+        mode=resolved_mode,
+        order=resolved_order,
+        output_dir=resolved_out,
+    )
 
 
 @dataclass(frozen=True)
@@ -302,21 +493,21 @@ def _format_revolved_failure(exc: BaseException, *, ko: bool = False) -> str:
     lower = msg.lower()
     if "one closed cad solid" in lower:
         return (
-            "회전 다중 블록 스윕은 단일 닫힌 축대칭 솔리드만 지원합니다. 다중 파트 어셈블리는 '하이브리드 육면체 코어' 또는 'CAD / XAO' 모드를 사용하세요."
+            "회전 다중 블록 스윕은 단일 닫힌 축대칭 솔리드만 지원합니다. 다중 파트 어셈블리는 'CAELab 메시 V3' 또는 'CAD / XAO' 모드를 사용하세요."
             if ko
-            else "Revolved Multi-Block Sweep requires a single closed axisymmetric solid. Use 'Hybrid Hex-Core' or 'CAD / XAO' for multi-part assemblies."
+            else "Revolved Multi-Block Sweep requires a single closed axisymmetric solid. Use 'CAELab Mesher V3' or 'CAD / XAO' for multi-part assemblies."
         )
     if "share one revolution axis" in lower:
         return (
-            "편심 원형 모서리 감지: 모든 원통·원추 면이 단일 회전축을 공유해야 합니다. 편심 홀이 있는 형상은 '하이브리드 육면체 코어' 모드를 사용하세요."
+            "편심 원형 모서리 감지: 모든 원통·원추 면이 단일 회전축을 공유해야 합니다. 편심 홀이 있는 형상은 'CAELab 메시 V3' 모드를 사용하세요."
             if ko
-            else "Eccentric circular trims detected: all cylindrical/conical faces must share one revolution axis. Use 'Hybrid Hex-Core' for off-axis features."
+            else "Eccentric circular trims detected: all cylindrical/conical faces must share one revolution axis. Use 'CAELab Mesher V3' for off-axis features."
         )
     if "finite open through bore" in lower or "touches the axis" in lower:
         return (
-            "관통 내경 없음: 회전 다중 블록 스윕에는 중심 관통 홀(환형 단면)이 필요합니다. 중실 축 형상은 '하이브리드 육면체 코어' 모드를 사용하세요."
+            "관통 내경 없음: 회전 다중 블록 스윕에는 중심 관통 홀(환형 단면)이 필요합니다. 중실 축 형상은 'CAELab 메시 V3' 모드를 사용하세요."
             if ko
-            else "No open through-bore: Revolved Multi-Block Sweep requires a finite central bore (annular cross-section). Use 'Hybrid Hex-Core' for solid-center parts."
+            else "No open through-bore: Revolved Multi-Block Sweep requires a finite central bore (annular cross-section). Use 'CAELab Mesher V3' for solid-center parts."
         )
     if any(
         phrase in lower
@@ -337,12 +528,39 @@ def _format_revolved_failure(exc: BaseException, *, ko: bool = False) -> str:
     ):
         return (
             "비축대칭 형상 감지: 회전 다중 블록 스윕은 공통 Z축 원통·원추·수평 환형 면과 관통 내경으로 이루어진 축대칭 부품 전용입니다. "
-            "보스·리브·비축대칭 홀·필렛이 포함된 일반 3D 부품은 '하이브리드 육면체 코어' 모드를 선택하세요."
+            "보스·리브·비축대칭 홀·필렛이 포함된 일반 3D 부품은 'CAELab 메시 V3' 모드를 선택하세요."
             if ko
             else "Non-axisymmetric CAD geometry detected: Revolved Multi-Block Sweep requires Z-aligned coaxial cylindrical, conical, and planar annular faces with a through-bore. "
-                 "Switch to 'Hybrid Hex-Core' for general 3D parts with bosses, ribs, off-axis holes, or fillets."
+                 "Switch to 'CAELab Mesher V3' for general 3D parts with bosses, ribs, off-axis holes, or fillets."
         )
     return msg
+
+
+def _format_v3_failure(error: BaseException | str, *, ko: bool = False) -> str:
+    text = str(error).strip()
+    lower = text.lower()
+    if ko:
+        if "residual opencourant volume requires tied mode" in lower:
+            return (
+                "OpenCourant / OpenRadioss 대상에서는 피라미드(Pyramid5) 전이 요소 없이 "
+                "잔여 비구조 체적을 연결해야 하므로 경계면 연결 방식을 '타이드 접촉 인터페이스 (Tied)'로 선택하세요."
+            )
+        if "timestep floor" in lower:
+            return (
+                "OpenCourant 명시적 해석 타임스텝 하한(L_min) 미달의 미세 모서리가 감지되었습니다. "
+                "경계면 연결 방식을 '타이드 접촉 인터페이스 (Tied)'로 바꾸거나 요소 크기를 조정하세요."
+            )
+        if "allow_tet_fallback" in lower or "structured zone" in lower:
+            return (
+                "현재 형상에서 순수 육면체 구조화 영역만으로 분할할 수 없습니다. "
+                "'순수 사면체 대체 허용' 옵션을 켜거나 요소 크기를 조정하세요."
+            )
+        if "solver_element_unsupported" in lower or "wedge" in lower or "pyramid" in lower:
+            return (
+                "선택한 솔버(OpenRadioss/OpenCourant)는 해당 요소 계열(Wedge6·Pyramid5)을 "
+                "지원하지 않습니다. CalculiX 대상 또는 Tied 모드를 사용하세요."
+            )
+    return text
 
 
 def _count_element_families(elements) -> dict[str, int]:
@@ -376,21 +594,34 @@ def evaluate_solver_admissibility(native_mesh, *, ko: bool = False) -> dict[str,
                     found.append(fam)
         return found
 
-    # 1. CalculiX 2.21
-    try:
-        ccx_kinds = require_generated_mesh_support(native_mesh, solver="calculix", version="2.21")
+    # 1. CalculiX 2.21 (include quadratic native_export mappings: S6/S8/C3D20/C3D15)
+    _ccx_extended = {
+        **_CCX,
+        (9, 2, 2, 6): "S6",
+        (16, 2, 2, 8): "S8",
+        (17, 3, 2, 20): "C3D20",
+        (18, 3, 2, 15): "C3D15",
+    }
+    tie_count = len(getattr(native_mesh, "ties", ()) or ()) if native_mesh is not None else 0
+    ccx_unsupported = _unsupported_families(_ccx_extended)
+    if native_mesh is not None and native_mesh.elements and not ccx_unsupported:
+        ccx_kinds = tuple(sorted({
+            _ccx_extended[(c.element_type, c.dimension, c.order, len(c.node_ids))]
+            for c in native_mesh.elements
+        }))
+        tie_note = f", *TIE×{tie_count}" if tie_count else ""
         ccx_info = {
             "passed": True,
             "keywords": ccx_kinds,
             "rejected_families": (),
             "text": (
-                f"CalculiX 2.21: 적합 ({', '.join(ccx_kinds)})"
+                f"CalculiX 2.21: 적합 ({', '.join(ccx_kinds)}{tie_note})"
                 if ko
-                else f"CalculiX 2.21: Admissible ({', '.join(ccx_kinds)})"
+                else f"CalculiX 2.21: Admissible ({', '.join(ccx_kinds)}{tie_note})"
             ),
         }
-    except PrepError:
-        rejected = tuple(_unsupported_families(_CCX))
+    else:
+        rejected = tuple(ccx_unsupported)
         if pyramid_count > 0:
             reason = (
                 f"Pyramid5 천이 요소({pyramid_count:,}개) 미지원"
@@ -412,27 +643,52 @@ def evaluate_solver_admissibility(native_mesh, *, ko: bool = False) -> dict[str,
             "text": f"CalculiX 2.21: {'부적합' if ko else 'Rejected'} — {reason}",
         }
 
-    # 2. OpenCourant / OpenRadioss
-    try:
-        oc_kinds = require_generated_mesh_support(native_mesh, solver="opencourant", version="20261011")
-        require_generated_mesh_support(
-            native_mesh,
-            solver="openradioss",
-            version="2472f27484c2f19c2300d9c18d522b297ce818eb",
-        )
+    # 2. OpenCourant / OpenRadioss (align straight Tet10 adoption support with session _v3_rad)
+    _rad_extended = {**_RAD, (11, 3, 2, 10): "/TETRA10"}
+    rad_unsupported = _unsupported_families(_rad_extended)
+    curved_tet10_problem = None
+    if native_mesh is not None and native_mesh.elements and not rad_unsupported:
+        tet10_cells = [c for c in native_mesh.elements if c.element_type == 11]
+        if tet10_cells:
+            from ..application.tet10_geometry import assess_straight_tet10
+            from ..cae_core.errors import PrepError
+            from ..radioss.modeling import real
+            coords = {n.id: n.xyz for n in native_mesh.nodes}
+            for cell in tet10_cells:
+                try:
+                    pts = tuple(tuple(float(real(v)) for v in coords[nid]) for nid in cell.node_ids)
+                except PrepError as exc:
+                    curved_tet10_problem = exc.code
+                    break
+                problem = assess_straight_tet10(pts)["problem"]
+                if problem:
+                    curved_tet10_problem = problem
+                    break
+    if native_mesh is not None and native_mesh.elements and not rad_unsupported and curved_tet10_problem is None:
+        oc_kinds = tuple(sorted({
+            _rad_extended[(c.element_type, c.dimension, c.order, len(c.node_ids))]
+            for c in native_mesh.elements
+        }))
+        tie_note = f", /INTER/TYPE2×{tie_count}" if tie_count else ""
         rad_info = {
             "passed": True,
             "keywords": oc_kinds,
             "rejected_families": (),
             "text": (
-                f"OpenCourant / OpenRadioss: 적합 ({', '.join(oc_kinds)})"
+                f"OpenCourant / OpenRadioss: 적합 ({', '.join(oc_kinds)}{tie_note})"
                 if ko
-                else f"OpenCourant / OpenRadioss: Admissible ({', '.join(oc_kinds)})"
+                else f"OpenCourant / OpenRadioss: Admissible ({', '.join(oc_kinds)}{tie_note})"
             ),
         }
-    except PrepError:
-        rejected = tuple(_unsupported_families(_RAD))
-        if pyramid_count > 0:
+    else:
+        rejected = tuple(rad_unsupported)
+        if curved_tet10_problem is not None:
+            reason = (
+                f"곡면 Tet10 — 직선 엣지 프로파일 미충족 ({curved_tet10_problem})"
+                if ko
+                else f"Curved Tet10 unsupported ({curved_tet10_problem})"
+            )
+        elif pyramid_count > 0:
             reason = (
                 f"Pyramid5 천이 요소({pyramid_count:,}개) 미지원"
                 if ko
@@ -464,6 +720,7 @@ def evaluate_solver_admissibility(native_mesh, *, ko: bool = False) -> dict[str,
 
 def candidate_readout_metrics(candidate, *, ko: bool = False) -> dict:
     """Compute unified element-family counts, CAD volume error, Jacobian/SICN, and solver gates."""
+    from ..adapters.mesher_v3.native_export import MeshResult
     from ..application.hybrid_assembly import HybridAssemblyCandidate
     from ..application.hybrid_hex_core import HybridHexCoreCandidate
     from ..application.structured_mesh import StructuredMeshCandidate
@@ -494,7 +751,16 @@ def candidate_readout_metrics(candidate, *, ko: bool = False) -> dict:
     min_mean_ratio = None
     fallback_reason = None
 
-    if isinstance(candidate, HybridHexCoreCandidate):
+    if isinstance(candidate, (MesherV3Candidate, MeshResult)):
+        mres = candidate.mesh_result if isinstance(candidate, MesherV3Candidate) else candidate
+        if mres.cad_volume is not None and mres.mesh_volume is not None:
+            cad_volume = float(mres.cad_volume)
+            mesh_volume = float(mres.mesh_volume)
+            if cad_volume > 0:
+                rel_vol_error = abs(mesh_volume - cad_volume) / cad_volume
+        if mres.min_scaled_jacobian is not None:
+            min_sj = float(mres.min_scaled_jacobian)
+    elif isinstance(candidate, HybridHexCoreCandidate):
         cad_volume = float(candidate.cad_volume)
         mesh_volume = float(candidate.mesh_volume)
         if cad_volume > 0:
@@ -1191,8 +1457,8 @@ class MeshCandidateDialog(QDialog):
             "structured_recipe",
         )
         self.source_kind.addItem(
-            "하이브리드 육면체 코어 (Hex8 + Pyramid5 + Tet4)" if self._ko() else "Hybrid Hex-Core (Hex8 + Pyramid5 + Tet4)",
-            "hybrid_hex_core",
+            "CAELab 메시 V3 (영역 육면체·쐐기·사면체)" if self._ko() else "CAELab Mesher V3 (Zone Hex/Wedge/Tet)",
+            "mesher_v3",
         )
         self.source_kind.addItem(
             "회전 다중 블록 스윕 (Hex8)" if self._ko() else "Revolved Multi-Block Sweep (Hex8)",
@@ -1219,41 +1485,43 @@ class MeshCandidateDialog(QDialog):
             else:
                 self.output_label = form.labelForField(row)
 
-        # Source coordinate unit for BREP/STEP in Hybrid & Revolved modes
+        # Source coordinate unit for BREP/STEP in Revolved mode
         self.source_unit = QComboBox()
         for unit in ("mm", "cm", "m"):
             self.source_unit.addItem(unit, unit)
         form.addRow("CAD 좌표 단위" if self._ko() else "CAD coordinate unit", self.source_unit)
         self._source_unit_label = form.labelForField(self.source_unit)
 
-        # Hybrid Hex-Core specific controls
-        self.hybrid_topology = QComboBox()
+        # CAELab Mesher V3 specific controls
+        self.v3_solver_target = QComboBox()
         for en_lbl, ko_lbl, key in (
-            ("Auto (single solid / conformal assembly)", "자동 (단일 솔리드 / 정합 어셈블리)", "auto"),
-            ("Single closed solid", "단일 닫힌 솔리드", "single"),
-            ("Conformal multi-solid assembly", "다중 솔리드 정합 어셈블리", "assembly"),
+            ("OpenCourant / OpenRadioss (Hex8/Tet4/Type2 Tie)", "OpenCourant / OpenRadioss (Hex8·Tet4·Type2 타이드)", "opencourant"),
+            ("CalculiX 2.21 (Hex/Wedge/Tet Conformal & *TIE)", "CalculiX 2.21 (Hex·Wedge·Tet 정합 및 *TIE)", "calculix"),
         ):
-            self.hybrid_topology.addItem(ko_lbl if self._ko() else en_lbl, key)
-        form.addRow("하이브리드 위상" if self._ko() else "Hybrid topology", self.hybrid_topology)
-        self._hybrid_topology_label = form.labelForField(self.hybrid_topology)
+            self.v3_solver_target.addItem(ko_lbl if self._ko() else en_lbl, key)
+        form.addRow("대상 솔버" if self._ko() else "Solver target", self.v3_solver_target)
+        self._v3_solver_target_label = form.labelForField(self.v3_solver_target)
 
-        self.core_size = NumericEdit(2.0, minimum=0)
-        self.core_size.setPlaceholderText("양수 육면체 코어 간격" if self._ko() else "Positive core hex pitch")
-        form.addRow("코어 육면체 크기" if self._ko() else "Core hex size", self.core_size)
-        self._core_size_label = form.labelForField(self.core_size)
+        self.v3_mode = QComboBox()
+        for en_lbl, ko_lbl, key in (
+            ("Conformal interface", "절점 공유 정합 (Conformal)", "conformal"),
+            ("Tied interface (/INTER/TYPE2 · *TIE)", "타이드 접촉 인터페이스 (Tied)", "tied"),
+        ):
+            self.v3_mode.addItem(ko_lbl if self._ko() else en_lbl, key)
+        form.addRow("경계면 연결 방식" if self._ko() else "Interface mode", self.v3_mode)
+        self._v3_mode_label = form.labelForField(self.v3_mode)
 
-        self.boundary_size = NumericEdit(1.5, minimum=0)
-        self.boundary_size.setPlaceholderText("양수 경계 표면 요소 크기" if self._ko() else "Positive boundary size")
-        form.addRow("경계 표면 크기" if self._ko() else "Boundary size", self.boundary_size)
-        self._boundary_size_label = form.labelForField(self.boundary_size)
-
-        self.safety_margin = NumericEdit(0.0, minimum=0)
-        self.safety_margin.setPlaceholderText("0 이상 여유 거리" if self._ko() else "Non-negative clearance")
-        form.addRow("코어 안전 여유 거리" if self._ko() else "Safety margin", self.safety_margin)
-        self._safety_margin_label = form.labelForField(self.safety_margin)
+        self.v3_order = QComboBox()
+        for en_lbl, ko_lbl, val in (
+            ("1st order (linear)", "1차 요소 (선형)", 1),
+            ("2nd order (quadratic)", "2차 요소 (고차)", 2),
+        ):
+            self.v3_order.addItem(ko_lbl if self._ko() else en_lbl, val)
+        form.addRow("요소 차수" if self._ko() else "Element order", self.v3_order)
+        self._v3_order_label = form.labelForField(self.v3_order)
 
         self.allow_tet_fallback = QCheckBox(
-            "코어 배치 불가 시 순수 Tet4 대체 허용" if self._ko() else "Allow pure Tet4 fallback when core cannot fit"
+            "구조화 영역 생성 불가 시 순수 사면체 대체 허용" if self._ko() else "Allow pure Tet fallback when structured zones fail"
         )
         form.addRow(self.allow_tet_fallback)
 
@@ -1470,9 +1738,9 @@ class MeshCandidateDialog(QDialog):
         layout.addLayout(buttons)
         self.source_kind.currentIndexChanged.connect(self._source_changed)
         self.source.textChanged.connect(self._recipe_source_changed)
-        for field in (self.size, self.local_size, self.core_size, self.boundary_size, self.safety_margin):
+        for field in (self.size, self.local_size):
             field.textChanged.connect(self._cad_inputs_changed)
-        for field in (self.dimension, self.policy, self.hybrid_topology, self.source_unit):
+        for field in (self.dimension, self.policy, self.source_unit, self.v3_solver_target, self.v3_mode, self.v3_order):
             field.currentIndexChanged.connect(self._cad_inputs_changed)
         self.allow_tet_fallback.toggled.connect(self._cad_inputs_changed)
         for field in (self.material, self.section, self.length):
@@ -1495,8 +1763,14 @@ class MeshCandidateDialog(QDialog):
     def _ko(self) -> bool:
         return self.ui_language == "ko"
 
+    def _v3(self) -> bool:
+        return self.source_kind.currentData() == "mesher_v3"
+
     def _hybrid(self) -> bool:
-        return self.source_kind.currentData() == "hybrid_hex_core"
+        return (
+            self.source_kind.currentData() == "hybrid_hex_core"
+            or type(self.candidate).__name__ in ("HybridHexCoreCandidate", "HybridAssemblyCandidate")
+        )
 
     def _revolved(self) -> bool:
         return self.source_kind.currentData() == "revolved_hex_sweep"
@@ -1518,7 +1792,9 @@ class MeshCandidateDialog(QDialog):
             return False
         ko = self._ko()
         src_name = Path(self.source.text()).name if self.source.text().strip() else ""
-        if self._hybrid():
+        if isinstance(self.candidate, MesherV3Candidate) or self._v3():
+            title = f"{src_name} — CAELab 메시 V3" if ko else f"{src_name} — CAELab Mesher V3"
+        elif self._hybrid():
             title = f"{src_name} — 하이브리드 육면체 코어" if ko else f"{src_name} — Hybrid Hex-Core"
         elif self._revolved():
             title = f"{src_name} — 회전 다중 블록 스윕 (Hex8)" if ko else f"{src_name} — Revolved Sweep (Hex8)"
@@ -1559,28 +1835,35 @@ class MeshCandidateDialog(QDialog):
             self.source_kind.setItemText(1, "구조화 사각 / 스윕 육면체 레시피" if ko else "Structured quad / sweep hex recipe")
             self.source_kind.setItemText(
                 2,
-                "하이브리드 육면체 코어 (Hex8 + Pyramid5 + Tet4)" if ko else "Hybrid Hex-Core (Hex8 + Pyramid5 + Tet4)",
+                "CAELab 메시 V3 (영역 육면체·쐐기·사면체)" if ko else "CAELab Mesher V3 (Zone Hex/Wedge/Tet)",
             )
             self.source_kind.setItemText(
                 3,
                 "회전 다중 블록 스윕 (Hex8)" if ko else "Revolved Multi-Block Sweep (Hex8)",
             )
-        with QSignalBlocker(self.hybrid_topology):
-            self.hybrid_topology.setItemText(0, "자동 (단일 솔리드 / 정합 어셈블리)" if ko else "Auto (single solid / conformal assembly)")
-            self.hybrid_topology.setItemText(1, "단일 닫힌 솔리드" if ko else "Single closed solid")
-            self.hybrid_topology.setItemText(2, "다중 솔리드 정합 어셈블리" if ko else "Conformal multi-solid assembly")
+        with QSignalBlocker(self.v3_solver_target):
+            self.v3_solver_target.setItemText(
+                0,
+                "OpenCourant / OpenRadioss (Hex8·Tet4·Type2 타이드)" if ko else "OpenCourant / OpenRadioss (Hex8/Tet4/Type2 Tie)",
+            )
+            self.v3_solver_target.setItemText(
+                1,
+                "CalculiX 2.21 (Hex·Wedge·Tet 정합 및 *TIE)" if ko else "CalculiX 2.21 (Hex/Wedge/Tet Conformal & *TIE)",
+            )
+        with QSignalBlocker(self.v3_mode):
+            self.v3_mode.setItemText(0, "절점 공유 정합 (Conformal)" if ko else "Conformal interface")
+            self.v3_mode.setItemText(1, "타이드 접촉 인터페이스 (Tied)" if ko else "Tied interface (/INTER/TYPE2 · *TIE)")
+        with QSignalBlocker(self.v3_order):
+            self.v3_order.setItemText(0, "1차 요소 (선형)" if ko else "1st order (linear)")
+            self.v3_order.setItemText(1, "2차 요소 (고차)" if ko else "2nd order (quadratic)")
         self._source_kind_label.setText("소스 유형" if ko else "Source type")
         self.output_label.setText("후보 자산 폴더" if ko else "Candidate folder")
         self._source_unit_label.setText("CAD 좌표 단위" if ko else "CAD coordinate unit")
-        self._hybrid_topology_label.setText("하이브리드 위상" if ko else "Hybrid topology")
-        self._core_size_label.setText("코어 육면체 크기" if ko else "Core hex size")
-        self._boundary_size_label.setText("경계 표면 크기" if ko else "Boundary size")
-        self._safety_margin_label.setText("코어 안전 여유 거리" if ko else "Safety margin")
-        self.core_size.setPlaceholderText("양수 육면체 코어 간격" if ko else "Positive core hex pitch")
-        self.boundary_size.setPlaceholderText("양수 경계 표면 요소 크기" if ko else "Positive boundary size")
-        self.safety_margin.setPlaceholderText("0 이상 여유 거리" if ko else "Non-negative clearance")
+        self._v3_solver_target_label.setText("대상 솔버" if ko else "Solver target")
+        self._v3_mode_label.setText("경계면 연결 방식" if ko else "Interface mode")
+        self._v3_order_label.setText("요소 차수" if ko else "Element order")
         self.allow_tet_fallback.setText(
-            "코어 배치 불가 시 순수 Tet4 대체 허용" if ko else "Allow pure Tet4 fallback when core cannot fit"
+            "구조화 영역 생성 불가 시 순수 사면체 대체 허용" if ko else "Allow pure Tet fallback when structured zones fail"
         )
         for btn in self._browse_buttons:
             btn.setText("찾아보기…" if ko else "Browse…")
@@ -1780,6 +2063,9 @@ class MeshCandidateDialog(QDialog):
     def _candidate_supports_session_adoption(self) -> bool:
         if self.candidate is None:
             return False
+        if isinstance(self.candidate, MesherV3Candidate):
+            elements = getattr(self.candidate.native, "elements", ())
+            return bool(elements) and all(c.element_type in (2, 3, 4, 5, 11) for c in elements)
         if self._hybrid() or self._revolved():
             return False
         q = getattr(self.candidate, "quality", None)
@@ -1800,7 +2086,14 @@ class MeshCandidateDialog(QDialog):
             self.adopt_button.setText("교체 적용" if replacement else "후보 채택")
         else:
             self.adopt_button.setText("Apply replacement" if replacement else "Adopt candidate")
-        if (self._hybrid() or self._revolved()) and has_candidate:
+        if isinstance(self.candidate, MesherV3Candidate) and has_candidate and not ready:
+            self.adopt_button.setToolTip(
+                "현재 후보에는 CalculiX 전용 요소(Wedge6/2차 요소 등)가 포함되어 OpenRadioss(.rad) 세션 채택이 차단됩니다. "
+                "OpenRadioss 채택을 위해서는 대상 솔버를 'OpenCourant / OpenRadioss'로 생성하세요."
+                if self._ko()
+                else "Candidate contains CalculiX-only elements (e.g. Wedge6 or quadratic blocks). Generate with target='opencourant' to adopt into OpenRadioss session."
+            )
+        elif (self._hybrid() or self._revolved()) and has_candidate:
             self.adopt_button.setToolTip(
                 "중립 MSH 4.1 자산이 생성되었습니다. 아래 솔버 적합성 판정 및 워크스페이스 3D 단면 검사를 확인하세요."
                 if self._ko()
@@ -1869,32 +2162,37 @@ class MeshCandidateDialog(QDialog):
     def _source_controls(self):
         kind = self.source_kind.currentData()
         structured = kind == "structured_recipe"
-        hybrid = kind == "hybrid_hex_core"
+        v3 = kind == "mesher_v3"
         revolved = kind == "revolved_hex_sweep"
         cad_gmsh = kind == "cad_gmsh"
         ko = self._ko()
 
-        self.size.setVisible(cad_gmsh or revolved)
-        self.form.labelForField(self.size).setVisible(cad_gmsh or revolved)
+        self.size.setVisible(cad_gmsh or v3 or revolved)
+        self.form.labelForField(self.size).setVisible(cad_gmsh or v3 or revolved)
         for widget in (self.dimension, self.policy, self.local_size):
             widget.setVisible(cad_gmsh)
             self.form.labelForField(widget).setVisible(cad_gmsh)
 
-        self.source_unit.setVisible(hybrid or revolved)
-        self._source_unit_label.setVisible(hybrid or revolved)
+        self.source_unit.setVisible(revolved)
+        self._source_unit_label.setVisible(revolved)
         for widget, lbl in (
-            (self.hybrid_topology, self._hybrid_topology_label),
-            (self.core_size, self._core_size_label),
-            (self.boundary_size, self._boundary_size_label),
-            (self.safety_margin, self._safety_margin_label),
+            (self.v3_solver_target, self._v3_solver_target_label),
+            (self.v3_mode, self._v3_mode_label),
+            (self.v3_order, self._v3_order_label),
         ):
-            widget.setVisible(hybrid)
-            lbl.setVisible(hybrid)
-        self.allow_tet_fallback.setVisible(hybrid)
-        if hybrid or revolved:
+            widget.setVisible(v3)
+            lbl.setVisible(v3)
+        self.allow_tet_fallback.setChecked(False)
+        self.allow_tet_fallback.setVisible(False)
+        if v3 or revolved:
             self._sync_source_unit_lock()
+        if v3:
+            mm_idx = self.length.findData("mm")
+            if mm_idx >= 0 and self.length.currentIndex() != mm_idx:
+                with QSignalBlocker(self.length):
+                    self.length.setCurrentIndex(mm_idx)
 
-        show_adopt_refs = cad_gmsh or structured
+        show_adopt_refs = cad_gmsh or structured or v3
         for widget, lbl in (
             (self.length, self._length_label),
             (self.material, self._material_label),
@@ -1909,9 +2207,9 @@ class MeshCandidateDialog(QDialog):
             if structured:
                 self.source_label.setText("메시 레시피 (JSON)")
                 self.form.labelForField(self.local_entity).setText("패치 강조" if self.viewport else "패치")
-            elif hybrid:
-                self.source_label.setText("CAD 솔리드 (STEP / BREP)")
-                self.form.labelForField(self.local_entity).setText("솔리드 파트 강조")
+            elif v3:
+                self.source_label.setText("CAD 형상 (STEP)")
+                self.form.labelForField(self.local_entity).setText("솔리드·셸 파트 강조")
             elif revolved:
                 self.source_label.setText("축대칭 CAD (STEP / BREP)")
                 self.form.labelForField(self.local_entity).setText("회전 섹터 강조")
@@ -1922,9 +2220,9 @@ class MeshCandidateDialog(QDialog):
             if structured:
                 self.source_label.setText("Mesh recipe (JSON)")
                 self.form.labelForField(self.local_entity).setText("Highlight patch" if self.viewport else "Patch")
-            elif hybrid:
-                self.source_label.setText("CAD solid (STEP / BREP)")
-                self.form.labelForField(self.local_entity).setText("Highlight solid part")
+            elif v3:
+                self.source_label.setText("CAD geometry (STEP)")
+                self.form.labelForField(self.local_entity).setText("Highlight solid/shell part")
             elif revolved:
                 self.source_label.setText("Axisymmetric CAD (STEP / BREP)")
                 self.form.labelForField(self.local_entity).setText("Highlight sector block")
@@ -1949,9 +2247,9 @@ class MeshCandidateDialog(QDialog):
                     "평면 quad4 / 스윕 hex8. 레시피 분할을 불러와 분할 수, 스윕 층수 및 공유 절점 형상을 편집할 수 있습니다. "
                     + ("미리보기는 모델을 변경하지 않습니다." if self.viewport else "3D 미리보기가 비활성화되어 있습니다.")
                 )
-            elif hybrid:
+            elif v3:
                 self.pick_hint.setText(
-                    "직교 육면체 코어(Hex8) + 피라미드 천이층(Pyramid5) + 경계 사면체(Tet4) 하이브리드 메시를 생성하고 단면·솔버 적합성을 검사합니다."
+                    "Pyramid5·옥트리 없는 V3 영역 메시(Hex8·Wedge6·Tet4 / Quad4·Tri3 및 /INTER/TYPE2 타이드)를 생성하고 단면·솔버 게이트·세션 채택을 실행합니다."
                 )
             elif revolved:
                 self.pick_hint.setText(
@@ -1965,9 +2263,9 @@ class MeshCandidateDialog(QDialog):
                     "Planar quad4 / sweep hex8. Load recipe divisions to edit segment counts and hex layers; units and geometry stay in the recipe. "
                     + ("Preview does not change the model." if self.viewport else "3D preview is disabled.")
                 )
-            elif hybrid:
+            elif v3:
                 self.pick_hint.setText(
-                    "Cartesian Hex8 core + Pyramid5 transition + Tet4 boundary annulus with section slice and solver gate verification."
+                    "Pyramid-free V3 zone mesher (Hex8/Wedge6/Tet4 / Quad4/Tri3 and /INTER/TYPE2 ties) with section slice, solver gates, and session adoption."
                 )
             elif revolved:
                 self.pick_hint.setText(
@@ -1977,7 +2275,7 @@ class MeshCandidateDialog(QDialog):
                 self.pick_hint.setText("Click the preview to select an entity for local refinement.")
         self.quality.setSelectionMode(
             QTableWidget.SelectionMode.NoSelection
-            if (structured or hybrid or revolved)
+            if (structured or v3 or revolved)
             else QTableWidget.SelectionMode.ExtendedSelection
         )
 
@@ -2008,7 +2306,7 @@ class MeshCandidateDialog(QDialog):
                 )
             else:
                 self.local_entity.addItem(
-                    "No part selected" if (self._structured() or self._hybrid() or self._revolved()) else "No local refinement",
+                    "No part selected" if (self._structured() or self._v3() or self._hybrid() or self._revolved()) else "No local refinement",
                     None,
                 )
             self.local_entity.blockSignals(False)
@@ -2164,6 +2462,8 @@ class MeshCandidateDialog(QDialog):
     def _show_error(self, error):
         if self._revolved():
             self.error.setText(_format_revolved_failure(error if isinstance(error, BaseException) else RuntimeError(str(error)), ko=self._ko()))
+        elif self._v3():
+            self.error.setText(_format_v3_failure(error, ko=self._ko()))
         else:
             self.error.setText(str(error))
 
@@ -2191,9 +2491,9 @@ class MeshCandidateDialog(QDialog):
 
     def browse_source(self):
         if self._structured():
-            title, filt = "Structured mesh recipe", "Recipe (*.json)"
-        elif self._hybrid():
-            title, filt = "CAD solid", "CAD (*.step *.stp *.brep *.brp)"
+            title, filt = ("구조화 메시 레시피" if self._ko() else "Structured mesh recipe"), "Recipe (*.json)"
+        elif self._v3():
+            title, filt = ("CAD 형상 (STEP)" if self._ko() else "CAD geometry (STEP)"), "STEP CAD (*.step *.stp)"
         elif self._revolved():
             title, filt = "Axisymmetric CAD solid", "CAD (*.step *.stp *.brep *.brp *.iges *.igs)"
         else:
@@ -2221,10 +2521,9 @@ class MeshCandidateDialog(QDialog):
             self.policy,
             self.local_entity,
             self.local_size,
-            self.hybrid_topology,
-            self.core_size,
-            self.boundary_size,
-            self.safety_margin,
+            self.v3_solver_target,
+            self.v3_mode,
+            self.v3_order,
             self.allow_tet_fallback,
             self.material,
             self.section,
@@ -2241,15 +2540,16 @@ class MeshCandidateDialog(QDialog):
         self._sync_source_unit_lock()
         cand_unit = getattr(self.candidate, "length_unit", None)
         cand_dim = getattr(self.candidate, "dimension", None)
+        is_v3_cand = isinstance(self.candidate, MesherV3Candidate) or self._v3()
         self.length.setEnabled(not value and bool(self.candidate and cand_unit == "unknown"))
-        self.preview_mode.setEnabled(not value and bool(self.candidate and cand_dim == 3 and not self._hybrid()))
+        self.preview_mode.setEnabled(not value and bool(self.candidate and cand_dim == 3 and not is_v3_cand and not self._hybrid()))
         self.cancel_job.setEnabled(value)
         self._sync_adoption()
         if self._structured():
             for widget in (self.size, self.dimension, self.policy, self.local_size, self.length, self.replace, self.preview_mode):
                 widget.setEnabled(False)
-        elif self._hybrid():
-            for widget in (self.size, self.dimension, self.policy, self.local_size, self.length, self.replace, self.preview_mode):
+        elif is_v3_cand:
+            for widget in (self.dimension, self.policy, self.local_size, self.length, self.replace, self.preview_mode):
                 widget.setEnabled(False)
         elif self._revolved():
             for widget in (self.dimension, self.policy, self.local_size, self.length, self.replace):
@@ -2311,16 +2611,16 @@ class MeshCandidateDialog(QDialog):
 
             return self._start(generate_recipe)
 
-        if self._hybrid():
+        if self._v3():
             ko = self._ko()
             try:
                 source = self.source.text().strip()
                 output = self.output.text().strip()
                 if not source:
                     raise ValueError(
-                        "메시를 생성할 CAD 솔리드 파일 경로를 지정하세요."
+                        "메시를 생성할 STEP CAD 파일 경로를 지정하세요."
                         if ko
-                        else "Choose a CAD solid file to mesh."
+                        else "Choose a STEP CAD file to mesh."
                     )
                 if not output:
                     raise ValueError(
@@ -2329,70 +2629,52 @@ class MeshCandidateDialog(QDialog):
                         else "Choose a folder to keep candidate assets."
                     )
                 try:
-                    core_sz = float(self.core_size.numeric_value())
-                    bound_sz = float(self.boundary_size.numeric_value())
+                    size = float(self.size.numeric_value())
                 except ValueError as exc:
-                    msg = (
-                        "코어 육면체 크기와 경계 표면 크기는 0보다 큰 유한 실수여야 합니다."
-                        if ko
-                        else str(exc)
-                    )
-                    raise ValueError(msg) from exc
-                if core_sz <= 0 or bound_sz <= 0:
-                    raise ValueError(
-                        "코어 육면체 크기와 경계 표면 크기는 0보다 커야 합니다."
-                        if ko
-                        else "Core size and boundary size must be strictly positive."
-                    )
-                try:
-                    margin = float(self.safety_margin.numeric_value())
-                except ValueError as exc:
-                    msg = (
-                        "코어 안전 여유 거리는 0 이상의 유한 실수여야 합니다."
-                        if ko
-                        else ("Safety margin must be non-negative." if "Minimum is 0" in str(exc) else str(exc))
-                    )
+                    msg = "전역 목표 요소 크기는 0보다 큰 유한 실수여야 합니다." if ko else str(exc)
                     if ko:
-                        self.safety_margin.set_error(msg)
+                        self.size.set_error(msg)
                     raise ValueError(msg) from exc
-                if margin < 0:
+                if size <= 0:
                     raise ValueError(
-                        "코어 안전 여유 거리는 0 이상이어야 합니다."
+                        "전역 목표 요소 크기는 0보다 커야 합니다."
                         if ko
-                        else "Safety margin must be non-negative."
+                        else "Target element size must be strictly positive."
                     )
-                unit = self.source_unit.currentData()
-                topo = self.hybrid_topology.currentData()
+                solver_target = str(self.v3_solver_target.currentData())
+                mode = str(self.v3_mode.currentData())
+                order = int(self.v3_order.currentData())
                 fallback = bool(self.allow_tet_fallback.isChecked())
             except Exception as exc:
                 self._show_error(exc)
                 return False
 
-            def run_hybrid():
-                from ..application.hybrid_assembly import generate_hybrid_assembly
-                from ..application.hybrid_hex_core import generate_hybrid_hex_core
-                from ..cae_core.errors import PrepError
+            def run_v3():
+                from uuid import uuid4
+                from ..adapters.mesher_v3.pipeline import generate as generate_v3
 
-                kwargs = dict(
-                    length_unit=unit,
-                    core_size=core_sz,
-                    boundary_size=bound_sz,
-                    safety_margin=margin,
-                    allow_tet_fallback=fallback,
+                out_dir = Path(output)
+                if (out_dir / "candidate.msh").exists():
+                    out_dir = out_dir / f"v3_{uuid4().hex[:8]}"
+                res = generate_v3(
+                    source,
+                    out_dir,
+                    size,
+                    order,
+                    mode,
+                    solver_target,
+                    False,
                     cancel_event=self._cancel,
                 )
-                if topo == "assembly":
-                    return generate_hybrid_assembly(source, output, **kwargs)
-                if topo == "single":
-                    return generate_hybrid_hex_core(source, output, **kwargs)
-                try:
-                    return generate_hybrid_hex_core(source, output, **kwargs)
-                except PrepError as exc:
-                    if "one closed occ solid" in str(exc).lower():
-                        return generate_hybrid_assembly(source, output, **kwargs)
-                    raise
+                return build_mesher_v3_candidate(
+                    res,
+                    solver_target=solver_target,
+                    mode=mode,
+                    order=order,
+                    output_dir=out_dir,
+                )
 
-            return self._start(run_hybrid)
+            return self._start(run_v3)
 
         if self._revolved():
             from ..adapters.gmsh_backend import GmshBackend
@@ -2544,6 +2826,9 @@ class MeshCandidateDialog(QDialog):
         if self._closing:
             super().reject()
             return
+        if getattr(exc, "code", None) == "generation_cancelled":
+            self.summary.setText("생성이 취소되었습니다. 모델은 변경되지 않았습니다." if self._ko() else "Generation cancelled. The model is unchanged.")
+            return
         if stale:
             self.summary.setText(
                 "대상 모델이 변경되었습니다. 채택 전에 후보를 다시 열거나 생성하세요."
@@ -2627,11 +2912,16 @@ class MeshCandidateDialog(QDialog):
         self._sync_adoption()
 
     def _present_candidate(self, candidate):
+        from ..adapters.mesher_v3.native_export import MeshResult
         from ..application.hybrid_assembly import HybridAssemblyCandidate
         from ..application.hybrid_hex_core import HybridHexCoreCandidate
         from ..application.structured_mesh import StructuredMeshCandidate
 
+        if isinstance(candidate, MeshResult):
+            candidate = build_mesher_v3_candidate(candidate)
+
         structured = isinstance(candidate, StructuredMeshCandidate)
+        v3 = isinstance(candidate, MesherV3Candidate)
         hybrid = isinstance(candidate, (HybridHexCoreCandidate, HybridAssemblyCandidate))
         revolved = isinstance(candidate, RevolvedSweepCandidate)
         ko = self._ko()
@@ -2645,27 +2935,35 @@ class MeshCandidateDialog(QDialog):
         target_kind = (
             "structured_recipe"
             if structured
-            else "hybrid_hex_core"
-            if hybrid
+            else "mesher_v3"
+            if (v3 or hybrid)
             else "revolved_hex_sweep"
             if revolved
             else "cad_gmsh"
         )
         self.source_kind.blockSignals(True)
-        self.source_kind.setCurrentIndex(self.source_kind.findData(target_kind))
+        idx = self.source_kind.findData(target_kind)
+        if idx >= 0:
+            self.source_kind.setCurrentIndex(idx)
         self.source_kind.blockSignals(False)
         self._clear_divisions()
         self._source_controls()
+        if v3:
+            mm_idx = self.length.findData("mm")
+            if mm_idx >= 0 and self.length.currentIndex() != mm_idx:
+                with QSignalBlocker(self.length):
+                    self.length.setCurrentIndex(mm_idx)
         self.candidate = candidate
         self._stamp = self.session.describe()
         self._fill_references()
 
-        if hybrid or revolved:
+        if v3 or hybrid or revolved:
             native = candidate.native
             metrics = self._update_readout_card(candidate)
             node_cnt = len(native.nodes)
             elem_cnt = len(native.elements)
             part_cnt = len(native.parts)
+            tie_cnt = len(getattr(native, "ties", ()) or ())
             fallback_note = ""
             if metrics["fallback_reason"]:
                 fallback_note = (
@@ -2674,15 +2972,25 @@ class MeshCandidateDialog(QDialog):
                     else f"\nTet4 fallback applied: {metrics['fallback_reason']}"
                 )
             if ko:
-                mode_tag = "하이브리드 육면체 코어 검증 완료" if hybrid else "회전 다중 블록 스윕(Hex8) 검증 완료"
+                mode_tag = (
+                    f"CAELab 메시 V3 검증 완료 (타이드 {tie_cnt:,}쌍)" if v3 and tie_cnt
+                    else "CAELab 메시 V3 검증 완료" if v3
+                    else "하이브리드 육면체 코어 검증 완료" if hybrid
+                    else "회전 다중 블록 스윕(Hex8) 검증 완료"
+                )
                 self.summary.setText(
-                    f"절점 {node_cnt:,}개 · 3D 요소 {elem_cnt:,}개 · 솔리드 영역 {part_cnt:,}개\n"
+                    f"절점 {node_cnt:,}개 · {native.dimension}D 요소 {elem_cnt:,}개 · 파트 {part_cnt:,}개\n"
                     f"{mode_tag} · 단위: {native.length_unit}.{fallback_note}"
                 )
             else:
-                mode_tag = "Hybrid Hex-Core verified" if hybrid else "Revolved Multi-Block Sweep (Hex8) verified"
+                mode_tag = (
+                    f"CAELab Mesher V3 verified ({tie_cnt:,} tied pairs)" if v3 and tie_cnt
+                    else "CAELab Mesher V3 verified" if v3
+                    else "Hybrid Hex-Core verified" if hybrid
+                    else "Revolved Multi-Block Sweep (Hex8) verified"
+                )
                 self.summary.setText(
-                    f"{node_cnt:,} nodes · {elem_cnt:,} 3D elements · {part_cnt:,} solid regions\n"
+                    f"{node_cnt:,} nodes · {native.dimension}D elements {elem_cnt:,} · {part_cnt:,} parts\n"
                     f"{mode_tag} · Units: {native.length_unit}.{fallback_note}"
                 )
 
@@ -2698,7 +3006,14 @@ class MeshCandidateDialog(QDialog):
                 self.quality.setHorizontalHeaderLabels(["Family", "Count", "Min Jacobian", "Max aspect"])
 
             rows = []
-            if isinstance(candidate, HybridHexCoreCandidate):
+            if v3:
+                fam_sj = _family_min_scaled_jacobians(native)
+                fallback_sj = f"{candidate.min_scaled_jacobian:.4f}" if candidate.min_scaled_jacobian is not None else "—"
+                for fam, cnt in metrics["family_counts"].items():
+                    if cnt > 0:
+                        sj_txt = f"{fam_sj[fam]:.4f}" if fam in fam_sj else (fallback_sj if len([1 for v in metrics["family_counts"].values() if v > 0]) == 1 else "—")
+                        rows.append((fam, f"{cnt:,}", sj_txt, "—"))
+            elif isinstance(candidate, HybridHexCoreCandidate):
                 for fam_key, qrow in candidate.quality.items():
                     rows.append((
                         _canonical_family_label(fam_key),
@@ -2884,8 +3199,9 @@ class MeshCandidateDialog(QDialog):
         if part is None:
             self._highlight([])
             return
+        cand_is_v3 = isinstance(self.candidate, MesherV3Candidate)
         cand_dim = getattr(self.candidate, "dimension", 3) if not self._hybrid() else 3
-        desired = 1 if part.dimension == 2 and cand_dim == 3 and not self._hybrid() else 0
+        desired = 1 if part.dimension == 2 and cand_dim == 3 and not self._hybrid() and not cand_is_v3 else 0
         if self.preview_mode.currentIndex() != desired:
             self.preview_mode.setCurrentIndex(desired)
         self._highlight(list(part.element_ids))
@@ -2894,7 +3210,7 @@ class MeshCandidateDialog(QDialog):
                 ("분할 수는 레시피에서 정의됩니다." if self.viewport else "3D 미리보기가 비활성화되어 있습니다.")
                 if self._structured()
                 else "단면 절단 또는 요소 계열 색상으로 내부 품질을 확인하세요."
-                if (self._hybrid() or self._revolved())
+                if (cand_is_v3 or self._hybrid() or self._revolved())
                 else "국부 크기를 입력한 뒤 새 후보를 생성하세요."
             )
             self.pick_hint.setText(f"{part.name} ({part.dimension}D) 선택됨. {suffix}")
@@ -2903,13 +3219,13 @@ class MeshCandidateDialog(QDialog):
                 ("Seeds are defined in the recipe." if self.viewport else "3D preview is disabled.")
                 if self._structured()
                 else "Use section cut or element-family coloring to inspect internal cells."
-                if (self._hybrid() or self._revolved())
+                if (cand_is_v3 or self._hybrid() or self._revolved())
                 else "Enter a local size, then generate a new candidate."
             )
             self.pick_hint.setText(f"Selected {part.name} ({part.dimension}D). {suffix}")
 
     def highlight_quality(self):
-        if self.viewport is None or self.candidate is None or self._structured() or self._hybrid() or self._revolved():
+        if self.viewport is None or self.candidate is None or self._structured() or isinstance(self.candidate, MesherV3Candidate) or self._hybrid() or self._revolved():
             return
         ids = [int(self.quality.item(index.row(), 0).text()) for index in self.quality.selectionModel().selectedRows()]
         dimensions = {cell.dimension for cell in self.candidate.cells if cell.id in ids}
@@ -2928,7 +3244,8 @@ class MeshCandidateDialog(QDialog):
         if not self._candidate_supports_session_adoption():
             return False
         try:
-            mesh = self.candidate.to_native_mesh(length_unit=self.length.currentData())
+            length_val = "mm" if isinstance(self.candidate, MesherV3Candidate) else self.length.currentData()
+            mesh = self.candidate.to_native_mesh(length_unit=length_val)
             replaced = self._selected_parts()
             material, section = self.material.currentData(), self.section.currentData()
             stamp = dict(self._stamp)
@@ -2962,7 +3279,8 @@ class MeshCandidateDialog(QDialog):
             current = self.session.describe()
             if any(current[key] != self._stamp[key] for key in ("document_id", "revision", "document_epoch")):
                 raise PrepError("document_conflict", "The model changed. Reopen the candidate before reviewing replacement.")
-            mesh = self.candidate.to_native_mesh(length_unit=self.length.currentData())
+            length_val = "mm" if isinstance(self.candidate, MesherV3Candidate) else self.length.currentData()
+            mesh = self.candidate.to_native_mesh(length_unit=length_val)
             parts, material, section = self._selected_parts(), self.material.currentData(), self.section.currentData()
         except Exception as exc:
             self._show_error(exc)

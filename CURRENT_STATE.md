@@ -2,6 +2,30 @@
 
 실행 순서는 [단계 계획 앞부분](docs/execution-stages.md#execution-order)을 따릅니다. 첫 코드는 D03 표시 갱신이며 D23/D38의 기존 과업 확인, D24/D25 성능·편집 확대, D26–D31 메시·8제품 후속, D19 재료 적용, D33/D34/D36 실제 환경·전체 인수까지 이어갑니다. 이 문서의 N01–N26 상태와 7/16/3 분류는 유지합니다.
 
+## V3.0 STEP 메셔 안정화 마감선 및 PrepSession/재료 IPC 확장 — 2026-12-03
+
+- **V3.0 Stop-Line (`feature/prep-mesher-v3`, `4affee5` 이후 통합)**:
+  - Case 2 엘보(`9,808` Hex8, OpenCourant `0.4%` 에너지 오차), Case 3 편심 하우징(`13,918` Hex8), Case 6 9부품 조립체(`20,736` 요소 · Case 8B 조립체 `569,205` 냉간 `17.93s` / `1,146.8 MiB` · 1/2/4스레드 결정론), Case 7 클레비스(`4,896`/`12,880`), Case 8A 조글 셸(S4 `1.74%` · S8 `1.25%` 변위 수렴 및 3% 게이트 통과 + OpenCourant 변형 좌표 모멘트 잔차 `< 1e-4`)이 검증되었습니다(Case 1·4·5 및 Case 8B 브래킷 냉간 확장은 `V3.1+` 이월).
+  - **외부 비공개 블라인드 CAD 34종 내구성 검증**: `PASS_CONFORMAL: 2` (`10_turbine_rotor_slots`, `13_ac_axial_shroud_and_fins`), `PASS_SHELL: 1` (`07_stamped_shell_crossmember`), `CLEAN_PREP_ERROR: 25`, `TIMEOUT_90S: 6`, `UNHANDLED_EXCEPTION: 0`, `Pyramid5: 0`, `octree: 0`, `neg_SJ: 0`.
+- **`PrepSession` V3 채택 브리지 및 D19 재료 적용 봉투 확장**:
+  - `validate_native_mesh`와 `PrepSession._prepare_mesh_adoption`에서 `source_kind="mesher_v3"`의 단일·혼합 `_RAD` 요소군(`BRICK`, `TETRA4`, `TETRA10`, `SHELL`, `SH3N`)과 `/GRNOD/NODE`·`/SURF/SEG`·`/INTER/TYPE2` 타이드 접촉 채택을 지원하고, Radioss `.rad` 채택 시 `Pyramid5`와 `Wedge6`를 `solver_element_unsupported`로 명확히 거부합니다(CalculiX 내보내기는 `Wedge6`/`C3D6` 계속 지원).
+  - `LiveMaterialBinder.prepare_apply`와 `live_control.py`가 선택 인자 `axes=None`을 수용해 `radioss_law1_elastic_v1`의 빈 `axes={}` 호환 및 비빈 `axes`의 `UNSUPPORTED_ATOMIC_APPLY` 분리를 제공합니다.
+  - **V3.0 GUI 브리지 및 다크 테마 범례 잔류 수정 (`V3.0-GUI-Bridge`)**:
+    - `MeshCandidateDialog`(`src/caelab_prep/ui/mesh_workflow.py`)에서 R2 피라미드(`Pyramid5`) `"hybrid_hex_core"` 옵션을 `"mesher_v3"`(`CAELab 메시 V3 (영역 육면체·쐐기·사면체)`)로 대체하고, 대상 솔버(`opencourant`/`calculix`)·경계면 연결 방식(`conformal`/`tied`)·요소 차수(`1`/`2`)·`allow_tet_fallback` 제어, 한국어 오류 안내(`_format_v3_failure`) 및 `/INTER/TYPE2`·`*TIE` 적합성 배지를 연결했습니다(`Wedge6` 등 CalculiX 전용 후보는 미리보기 허용 + OpenRadioss 채택 차단 및 안내 툴팁).
+    - `ViewportInspectionBar._rebuild_legend()`(`src/caelab_prep/ui/viewport.py`)에서 이전 칩 위젯 제거 시 `hide(); setParent(None); deleteLater()`를 즉시 적용해 혼합 계열(Hex8+Wedge6)에서 단일 Hex8 모델 전환 시 다크 모드 `쐐기(Wedge6)` 잔류 칩 결함을 해소했습니다(`1440×900` 다크 한국어 슬라이스 캡처 시각 검증 완료).
+  - 집중 GUI/메셔/재료/해석 케이스/모델링 검증 10개 스위트(`tests/test_prep_hybrid_slice_gui.py`, `test_mesh_workflow_ui.py`, `test_mesher_v3_kernel.py`, `test_live_material_binding_d19.py`, `test_prep_theme_and_hex_builder_ui.py`, `test_prep_presentation.py`, `test_viewport_visibility.py`, `test_analysis_cases.py`, `test_radioss_modeling.py`, `test_mesher_complex_3d_benchmarks.py`, `QT_QPA_PLATFORM=offscreen`) **229 passed, 7 skipped, 0 failed**를 확인했습니다.
+- **V3.1+ 이월 로드맵**: Cases 1/4/5 캐비티/기준해 마감, Auto-MultiZone 일반화, 원격 동기화된 기술 아카이브(`REA-BeidPrep`, `bf3ca67`)의 `Adaptive THEx`·전략 포트폴리오·중립면 추출 선별 이식은 `v1.1+` 확장팩으로 분리합니다. [V3.0 마감선과 V3.1+ 로드맵](docs/mesher-v3-architecture-and-benchmarks.md#v30-stop-line-and-v31-roadmap)
+
+## V3 STEP 메셔 개발 브랜치 — 2026-12-02
+
+구현 기준은 `3dbdddbb9eeb9856accad2d2e658fce7869366d1`입니다. 6개 V3 검사 파일을 함께 실행한 결과는 59개 통과, 29개 실패, 건너뜀 0개입니다. 기존 회귀 검사는 2,793개 통과, 246개 건너뜀이었습니다. 편심 하우징의 횡방향 포트와 키홈 턱을 원본 STEP에서 분할하여 13,918개의 Hex8로 연결했습니다. FE 체적은 118,129.161526 mm³이고 얇은 인대에는 4개 층이 있습니다. 9부품 조립체의 독립 냉간 측정에서 569,205개 요소를 17.930352초에 생성했고 최대 private commit은 1,146.824219 MiB였습니다. 1·2·4 스레드에서 조립체 메시 해시가 일치했습니다.
+
+CalculiX 2.21의 조글 셸 기준해는 두 C3D10 격자 간 변위 0.033695%, 게이지 응력 0.100774% 차이로 수렴했습니다. S4와 S8 후보 모두 변위·응력·개별 지지 반력 기준을 통과했습니다. OpenCourant 20261011의 표준 좌표계 엘보 해석은 82,679사이클에서 정상 종료했고 최대 에너지 오차는 0.4%였습니다. 브래킷·엘보·주물·9부품 조립체는 첫 C3D10 기준 격자에서 해석 결과를 얻지 못해 후보 정확도가 미확인입니다. 브래킷·주물·단조 로드 전체 체적 메시, 회전 엘보 경계 판정, 조립체와 클레비스의 명시적 최소 모서리 길이, 셸의 초기 좌표 모멘트 기준이 남아 있습니다. N18과 산업 수용은 미완료입니다. [형상별 측정값과 실패 조건](docs/mesher-v3-architecture-and-benchmarks.md#iteration-2-verification)
+
+## V3 STEP 메셔 개발 브랜치 — 2026-11-29
+
+Phase 3 Step 2의 로컬 구현 기준은 `61dff9d7ebd67f1b46cdd1f2d6a5d35427af37d9`, C++17 커널 기준은 `a979727fdcbdf7c4b3f3a18c61162f913d729a43`입니다. 파일을 다시 열어 기준 좌표계의 엘보, 9부품 조립체, 클레비스, 조글 셸의 형상·품질을 확인했습니다. 클레비스는 원래 STEP의 트림을 보존하고 미세 필렛 주위만 국부 분할했습니다. 미세 형상이 있는 모델 12,880개 요소와 없는 모델 4,896개 요소가 두 좌표계에서 원래 비교 검사를 통과했습니다. 단조 로드는 안쪽 쐐기층 두 겹을 확보했으나 사면체 품질 기준에서 탈락했습니다. 9부품 조립체는 회전·이동 후에도 25,604개 절점과 20,736개 요소가 대응했습니다. CalculiX 2.21에서 엘보·조립체·셸의 평형을 확인했고 두 솔버의 독립 Hex8·Tet4 경계 검산에서 하중 전달과 변위 연속성을 확인했습니다. 회전한 엘보의 CAD 경계 판정과 OpenCourant 20261011 셸의 초기 좌표 모멘트 판정은 실패했습니다. 산업·실무 검사는 39개 통과, 34개 실패, 건너뜀 0개였습니다. 기존 회귀 검사는 2,793개 통과, 246개 건너뜀이고 블라인드 CAD는 비공개 경로를 설정하지 않아 별도로 1개 건너뛰었습니다. 5개 구조 사례의 수렴 기준해 대비 정확도는 미확인입니다. 배포와 N18 종료를 보류했습니다. [점검 범위 및 측정값](docs/mesher-v3-architecture-and-benchmarks.md#step-2-verification)
+
 ## Track B-R2 3D 단면 크링클 절단·요소 계열 색상 검사 및 하이브리드 육면체 코어·회전 다중 블록 스윕 GUI — 2026-11-28
 
 - **3D 단면 크링클 절단 및 요소 계열 셀 스칼라 색상 (`MeshViewport`)**: 벡터화된 NumPy 셀 중심 계산(`np.add.reduceat`) + `vtkExtractCells` + `vtkGeometryFilter` 파이프라인으로 `set_section_slice(axis=None|'x'|'y'|'z', fraction, *, flip)` 단면 절단을 구현해 절단면에서 `Hex8`·`Wedge6`·`Pyramid5`·`Tet4`·`Tet10`·`Hex20`·`Wedge15` 내부 3D 요소 형상이 잘리지 않고 원형 그대로 노출되며 선택 강조·피킹 일관성을 유지합니다. `set_color_mode("part" | "element_family")`·`color_mode()`·`element_family_colors()`로 기존 파트 색상과 다크/라이트 대비가 보정된 7종 솔리드 요소 계열 스칼라 색상을 즉시 전환합니다. [뷰포트](src/caelab_prep/ui/viewport.py), [디자인 토큰](src/caelab_prep/ui/design/tokens.py)

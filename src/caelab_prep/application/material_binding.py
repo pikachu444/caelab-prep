@@ -221,15 +221,23 @@ class MaterialBindingManager:
                 del self._plans[plan_id]
 
     def prepare_apply(self, handle, target, profile_id, profile_revision, parameters, curves, evaluation_digest,
-                      **provenance_fields):
+                      axes=None, **provenance_fields):
         with self.session._lock:
             current = self._validate_handle(handle)
-            if profile_id != _PROFILE_ID or type(profile_revision) is not int or profile_revision != _PROFILE_REVISION:
+            profile_table = {(_PROFILE_ID, _PROFILE_REVISION): "radioss_law1_elastic"}
+            if not isinstance(profile_id, str) or not profile_id or type(profile_revision) is not int:
+                raise PrepError("invalid_request", "Provide a valid string profile_id and integer profile_revision.")
+            if (profile_id, profile_revision) not in profile_table:
                 raise PrepError("UNSUPPORTED_ATOMIC_APPLY", "The requested profile and revision have no registered live binding.")
             if not isinstance(curves, (list, tuple)):
                 raise PrepError("invalid_request", "Curves must be a sequence.")
             if curves:
                 raise PrepError("UNSUPPORTED_ATOMIC_APPLY", "Elastic material binding does not accept companion curves.")
+            if axes is not None:
+                if not isinstance(axes, dict):
+                    raise PrepError("invalid_request", "Axes must be an object when provided.")
+                if axes:
+                    raise PrepError("UNSUPPORTED_ATOMIC_APPLY", "Elastic material binding does not accept companion axes.")
             if not isinstance(evaluation_digest, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", evaluation_digest):
                 raise PrepError("invalid_request", "Supply the evaluation SHA-256 as 64 hexadecimal digits.")
             self.session._check_model_edit(current["revision"], current["document_id"])

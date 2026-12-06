@@ -678,9 +678,27 @@ class PrepSession(AnalysisCaseCommands, SourceModelCommands, ModelRelationComman
             allowed = {"SHELL", "TYPE1"} if native_mesh.dimension == 2 else {"SOLID", "TYPE14"}
             if prop_family not in allowed:
                 raise PrepError("incompatible_property", "Choose a shell property for surface meshes and a solid property for volume meshes.")
+            mesher_v3 = native_mesh.source_kind == "mesher_v3"
+            _v3_rad = {2: "SH3N", 3: "SHELL", 4: "TETRA4", 5: "BRICK", 11: "TETRA10"}
+            if mesher_v3:
+                for cell in native_mesh.elements:
+                    if cell.element_type not in _v3_rad:
+                        raise PrepError("solver_element_unsupported",
+                                        f"Radioss Starter adoption does not support {cell.element_name} ({cell.element_type}).")
+                    if cell.dimension != native_mesh.dimension:
+                        raise PrepError("incompatible_property",
+                                        "Mixed 2D/3D adoption requires separate shell and solid property assignments.")
+            has_tet10 = any(cell.kind == "tetra10" for cell in native_mesh.elements)
+            if mesher_v3 and has_tet10:
+                part_elem_types: dict[str, set[int]] = {}
+                for cell in native_mesh.elements:
+                    part_elem_types.setdefault(cell.part_uuid, set()).add(cell.element_type)
+                for ptypes in part_elem_types.values():
+                    if 11 in ptypes and ptypes != {11}:
+                        raise PrepError("incompatible_property", "Tet10 requires a separate PART from other solid families.")
             tetra10 = bool(native_mesh.elements) and all(cell.kind == "tetra10" for cell in native_mesh.elements)
-            if tetra10:
-                if native_mesh.source_kind != "standalone_msh" or material_card.keyword.upper().split("/")[2] not in ("LAW1", "ELAST"):
+            if tetra10 or (mesher_v3 and has_tet10):
+                if (not mesher_v3 and native_mesh.source_kind != "standalone_msh") or material_card.keyword.upper().split("/")[2] not in ("LAW1", "ELAST"):
                     raise PrepError("unsupported_operation", "Prepared straight Tet10 adoption requires explicit standalone MSH and LAW1.")
                 try:
                     row = property_owner.render().decode("latin1").splitlines()[property_card.data[1]]
@@ -691,14 +709,15 @@ class PrepSession(AnalysisCaseCommands, SourceModelCommands, ModelRelationComman
                     raise PrepError("incompatible_property", "Tet10 requires explicit SOLID Ismstr=4, Iale=0 and Itetra10=1000.")
             structured = native_mesh.source_kind == "structured_recipe"
             structured_hex = structured and native_mesh.dimension == 3
-            if structured_hex:
+            has_brick = any(cell.element_type == 5 for cell in native_mesh.elements)
+            if structured_hex or (mesher_v3 and has_brick):
                 try:
                     rows = property_owner.render().decode("latin1").splitlines()
                     isolid = int(rows[property_card.data[1]][:10].strip() or "0")
                 except (IndexError, ValueError):
                     isolid = None
                 if isolid != 1:
-                    raise PrepError("incompatible_property", "Sweep hex8 adoption requires explicit PROP/SOLID Isolid=1; inherited or other formulations are not substituted.")
+                    raise PrepError("incompatible_property", "Linear brick adoption requires explicit PROP/SOLID Isolid=1; inherited or other formulations are not substituted.")
             if name is not None: title(name)
             # Reserve every native integer in parsed node/element rows, including
             # rows omitted by the display projection because their geometry is bad.
@@ -752,6 +771,79 @@ class PrepSession(AnalysisCaseCommands, SourceModelCommands, ModelRelationComman
                         raise
                     raise PrepError("native_precision", "Native field rounding would violate the structured mesh admission limits.",
                                     {"reason": exc.code, **exc.details}) from exc
+            elif mesher_v3:
+                from .mesh_candidates import _cross, _sub
+
+                _hex_corners = (
+                    (0, (1, 3, 4)), (1, (2, 0, 5)), (2, (3, 1, 6)), (3, (0, 2, 7)),
+                    (4, (7, 5, 0)), (5, (4, 6, 1)), (6, (5, 7, 2)), (7, (6, 4, 3)),
+                )
+                _hex_ref = ((-1, -1, -1), (1, -1, -1), (1, 1, -1), (-1, 1, -1), (-1, -1, 1), (1, -1, 1), (1, 1, 1), (-1, 1, 1))
+                _g3 = (-math.sqrt(0.6), 0.0, math.sqrt(0.6))
+                _hex_gauss_weights = tuple(
+                    (
+                        tuple(0.125 * rx * (1.0 + ry * eta) * (1.0 + rz * zeta) for rx, ry, rz in _hex_ref),
+                        tuple(0.125 * ry * (1.0 + rx * xi) * (1.0 + rz * zeta) for rx, ry, rz in _hex_ref),
+                        tuple(0.125 * rz * (1.0 + rx * xi) * (1.0 + ry * eta) for rx, ry, rz in _hex_ref),
+                    )
+                    for xi in _g3 for eta in _g3 for zeta in _g3
+                )
+                for cell in native_mesh.elements:
+                    pts = [encoded_coordinates[node] for node in cell.node_ids]
+                    if len(set(pts)) != len(pts) or any(not math.isfinite(c) for p in pts for c in p):
+                        raise PrepError("native_precision", "Native field rounding collapsed distinct V3 nodes.", {"element_id": cell.id})
+                    if cell.element_type == 11:
+                        from .tet10_geometry import assess_straight_tet10
+                        report = assess_straight_tet10(tuple(pts))
+                        if report["problem"]:
+                            raise PrepError("native_precision", "Native coordinates violate the straight Tet10 profile.",
+                                            {"element_id": cell.id, "reason": report["problem"]})
+                    elif cell.element_type == 5:
+                        for v, (n1, n2, n3) in _hex_corners:
+                            e1 = _sub(pts[n1], pts[v])
+                            e2 = _sub(pts[n2], pts[v])
+                            e3 = _sub(pts[n3], pts[v])
+                            l1, l2, l3 = math.hypot(*e1), math.hypot(*e2), math.hypot(*e3)
+                            l_max = max(l1, l2, l3)
+                            if min(l1, l2, l3) <= 0.0 or min(l1, l2, l3) <= 1e-12 * l_max:
+                                raise PrepError("native_precision", "Native field rounding degenerated a V3 brick element.", {"element_id": cell.id})
+                            det = sum(a * b for a, b in zip(e1, _cross(e2, e3)))
+                            sj = det / (l1 * l2 * l3)
+                            if not math.isfinite(sj) or sj <= 1e-6:
+                                raise PrepError("native_precision", "Native field rounding inverted or degenerated a V3 brick element.", {"element_id": cell.id})
+                        for wx, wy, wz in _hex_gauss_weights:
+                            ex = (sum(wx[i] * pts[i][0] for i in range(8)), sum(wx[i] * pts[i][1] for i in range(8)), sum(wx[i] * pts[i][2] for i in range(8)))
+                            ey = (sum(wy[i] * pts[i][0] for i in range(8)), sum(wy[i] * pts[i][1] for i in range(8)), sum(wy[i] * pts[i][2] for i in range(8)))
+                            ez = (sum(wz[i] * pts[i][0] for i in range(8)), sum(wz[i] * pts[i][1] for i in range(8)), sum(wz[i] * pts[i][2] for i in range(8)))
+                            lx, ly, lz = math.hypot(*ex), math.hypot(*ey), math.hypot(*ez)
+                            l_gmax = max(lx, ly, lz)
+                            if min(lx, ly, lz) <= 0.0 or min(lx, ly, lz) <= 1e-12 * l_gmax:
+                                raise PrepError("native_precision", "Native field rounding degenerated a V3 brick Gauss point.", {"element_id": cell.id})
+                            g_sj = sum(a * b for a, b in zip(ex, _cross(ey, ez))) / (lx * ly * lz)
+                            if not math.isfinite(g_sj) or g_sj <= 1e-6:
+                                raise PrepError("native_precision", "Native field rounding inverted or degenerated a V3 brick Gauss point.", {"element_id": cell.id})
+                    elif cell.element_type == 3:
+                        e01 = _sub(pts[1], pts[0])
+                        e03 = _sub(pts[3], pts[0])
+                        l01, l03 = math.hypot(*e01), math.hypot(*e03)
+                        n0 = _cross(e01, e03)
+                        n0_len = math.hypot(*n0)
+                        if min(l01, l03) <= 0.0 or not math.isfinite(n0_len) or n0_len <= 1e-12 * l01 * l03:
+                            raise PrepError("native_precision", "Native field rounding degenerated a V3 quad shell element.", {"element_id": cell.id})
+                        for tri_idx in ((0, 1, 2), (0, 2, 3), (1, 2, 3), (3, 0, 1)):
+                            tri_pts = [pts[k] for k in tri_idx]
+                            q, area, norm_area = triangle_quality(tri_pts)
+                            tri_n = _cross(_sub(tri_pts[1], tri_pts[0]), _sub(tri_pts[2], tri_pts[0]))
+                            tri_n_len = math.hypot(*tri_n)
+                            if (not all(math.isfinite(v) for v in (q, area, norm_area))
+                                    or norm_area <= 1e-12
+                                    or tri_n_len <= 0.0
+                                    or sum(a * b for a, b in zip(tri_n, n0)) <= 1e-6 * tri_n_len * n0_len):
+                                raise PrepError("native_precision", "Native field rounding inverted or degenerated a V3 quad shell element.", {"element_id": cell.id})
+                    elif cell.element_type in (2, 4):
+                        q, measure, normalized = (triangle_quality(pts) if cell.element_type == 2 else tetrahedron_quality(pts))
+                        if not all(math.isfinite(v) for v in (q, measure, normalized)) or normalized <= 1e-12:
+                            raise PrepError("native_precision", "Native field rounding degenerated V3 cell geometry.", {"element_id": cell.id})
             elif tetra10:
                 from .tet10_geometry import assess_straight_tet10
                 for cell in native_mesh.elements:
@@ -782,15 +874,63 @@ class PrepSession(AnalysisCaseCommands, SourceModelCommands, ModelRelationComman
                 marker = f"# CAELab adopted mesh {native_mesh.mesh_uuid}; part {part.uuid}"
                 texts.append(newline.join([f"/PART/{identifier}", title(part_name), marker,
                     integer(prop[1]) + integer(material[1]) + f"{0:10d}", ""]))
-                keyword = "SHELL" if structured_quad else "BRICK" if structured_hex else "TETRA10" if tetra10 else "SH3N" if native_mesh.dimension == 2 else "TETRA4"
                 cells = cells_by_part.get(part.uuid, [])
-                if tetra10:
-                    from .tet10_geometry import native_tet10_nodes
-                    rows = [row for cell in cells for row in (integer(element_map[cell.id]),
-                            "".join(integer(node_map[node]) for node in native_tet10_nodes(cell.node_ids)))]
+                if mesher_v3:
+                    grouped: dict[str, list] = {}
+                    for cell in cells:
+                        grouped.setdefault(_v3_rad[cell.element_type], []).append(cell)
+                    for keyword, bucket in grouped.items():
+                        if keyword == "TETRA10":
+                            from .tet10_geometry import native_tet10_nodes
+                            rows = [row for cell in bucket for row in (integer(element_map[cell.id]),
+                                    "".join(integer(node_map[node]) for node in native_tet10_nodes(cell.node_ids)))]
+                        else:
+                            rows = [integer(element_map[cell.id]) + "".join(integer(node_map[node]) for node in cell.node_ids) for cell in bucket]
+                        texts.append(newline.join([f"/{keyword}/{identifier}", marker, *rows, ""]))
                 else:
-                    rows = [integer(element_map[cell.id]) + "".join(integer(node_map[node]) for node in cell.node_ids) for cell in cells]
-                texts.append(newline.join([f"/{keyword}/{identifier}", marker, *rows, ""]))
+                    keyword = "SHELL" if structured_quad else "BRICK" if structured_hex else "TETRA10" if tetra10 else "SH3N" if native_mesh.dimension == 2 else "TETRA4"
+                    if tetra10:
+                        from .tet10_geometry import native_tet10_nodes
+                        rows = [row for cell in cells for row in (integer(element_map[cell.id]),
+                                "".join(integer(node_map[node]) for node in native_tet10_nodes(cell.node_ids)))]
+                    else:
+                        rows = [integer(element_map[cell.id]) + "".join(integer(node_map[node]) for node in cell.node_ids) for cell in cells]
+                    texts.append(newline.join([f"/{keyword}/{identifier}", marker, *rows, ""]))
+            if mesher_v3 and native_mesh.ties:
+                hex_faces = ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7))
+                brick_nodes = {cell.id: cell.node_ids for cell in native_mesh.elements if cell.element_type == 5}
+                ns_used = {}
+                for ns in ("GRNOD", "SURF", "INTER"):
+                    used_ns: set[int] = set()
+                    for card in self.list_cards():
+                        kw_words = card["keyword"].strip().upper().split("/")
+                        if (identity := native_identity(card["keyword"])) and identity[0] == ns:
+                            used_ns.add(identity[1])
+                        elif len(kw_words) > 3 and kw_words[1] == ns:
+                            tok = next((w for w in kw_words[2:] if w.isdigit()), None)
+                            if tok is not None:
+                                used_ns.add(int(tok))
+                    ns_used[ns] = used_ns
+                def _alloc(ns):
+                    nxt = 1
+                    while nxt in ns_used[ns]:
+                        nxt += 1
+                    integer(nxt)
+                    ns_used[ns].add(nxt)
+                    return nxt
+                for tie in native_mesh.ties:
+                    gid, sid, iid = _alloc("GRNOD"), _alloc("SURF"), _alloc("INTER")
+                    texts.append(member_block("GRNOD/NODE", gid, f"Tie secondary {iid}",
+                                              [node_map[n] for n in tie.slave_node_tags], newline=newline))
+                    seg_rows = []
+                    for seg_idx, (eid, side) in enumerate(tie.master_element_sides, 1):
+                        if eid not in brick_nodes or not 1 <= side <= 6:
+                            raise PrepError("solver_element_unsupported", "TYPE2 requires a linear brick main facet.")
+                        seg_rows.append(integer(seg_idx) + "".join(
+                            integer(node_map[brick_nodes[eid][k]]) for k in hex_faces[side - 1]))
+                    texts.append(newline.join([f"/SURF/SEG/{sid}", title(f"Tie main {iid}"), *seg_rows, ""]))
+                    texts.append(newline.join([f"/INTER/TYPE2/{iid}", title(f"Tied interface {iid}"),
+                                               f"{gid:10d}{sid:10d}{0:10d}{1:10d}", ""]))
             group_positions = {}
             group_reserved = {}
             for group in getattr(native_mesh, "groups", ()):
