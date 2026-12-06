@@ -18,7 +18,7 @@
 
 ## 현재 사용할 수 있는 기능
 
-Python 백엔드에서는 STEP/BREP의 곡률 적응 tet, 준비된 곡선 블록의 Hex8/Hex20, 회전형 단차 하우징의 자동 분할 및 V3 Zone Hex/Wedge/Tet 메셔를 사용할 수 있습니다. V3.0은 `Pyramid5`·옥트리 없는 컨포멀/타이드(`TieSurface` `/INTER/TYPE2`) 생성과 `PrepSession` 혼합 요소 채택(`BRICK`/`TETRA4`/`SHELL`/`SH3N`)을 지원합니다(GUI 통합은 후속 UI 연결 단계에서 마무리). 지원 CAD 조건과 실제 솔버의 요소별 판정은 [메셔 API 사용법](docs/usage.md#cad-mesher-backend)에 있습니다.
+Python 백엔드와 `MeshCandidateDialog`(`CAELab 메시 V3`)에서 STEP/BREP의 곡률 적응 tet, 준비된 곡선 블록의 Hex8/Hex20, 회전형 단차 하우징의 자동 분할 및 V3 Zone Hex/Wedge/Tet 메셔를 사용할 수 있습니다. V3.0은 `Pyramid5`·옥트리 없는 컨포멀/타이드(`TieSurface` `/INTER/TYPE2`·`*TIE`) 생성, 솔버 적합성 게이트 및 `PrepSession` 혼합 요소 채택(`BRICK`/`TETRA4`/`TETRA10`/`SHELL`/`SH3N`)을 지원합니다(CalculiX 전용 `Wedge6` 후보는 3D 미리보기 및 내보내기만 허용). 지원 CAD 조건과 실제 솔버의 요소별 판정은 [메셔 API 사용법](docs/usage.md#cad-mesher-backend)에 있습니다.
 
 별도의 V3 Python API에서 STEP 메시와 솔버 입력을 생성할 수 있습니다. Case 2·3·6·7·8A·8B 검증 결과, 블라인드 CAD 34종 무충돌 게이트, `V3.1+` 확장 로드맵(`REA-BeidPrep` 선별 이식 포함)을 문서화했습니다. [V3 측정 결과](docs/mesher-v3-architecture-and-benchmarks.md#v30-stop-line-and-v31-roadmap) · [호출 방법](docs/usage.md#mesher-v3)
 

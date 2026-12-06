@@ -10,8 +10,11 @@
 - **`PrepSession` V3 채택 브리지 및 D19 재료 적용 봉투 확장**:
   - `validate_native_mesh`와 `PrepSession._prepare_mesh_adoption`에서 `source_kind="mesher_v3"`의 단일·혼합 `_RAD` 요소군(`BRICK`, `TETRA4`, `TETRA10`, `SHELL`, `SH3N`)과 `/GRNOD/NODE`·`/SURF/SEG`·`/INTER/TYPE2` 타이드 접촉 채택을 지원하고, Radioss `.rad` 채택 시 `Pyramid5`와 `Wedge6`를 `solver_element_unsupported`로 명확히 거부합니다(CalculiX 내보내기는 `Wedge6`/`C3D6` 계속 지원).
   - `LiveMaterialBinder.prepare_apply`와 `live_control.py`가 선택 인자 `axes=None`을 수용해 `radioss_law1_elastic_v1`의 빈 `axes={}` 호환 및 비빈 `axes`의 `UNSUPPORTED_ATOMIC_APPLY` 분리를 제공합니다.
-  - 집중 백엔드 검사(`tests/test_mesher_v3_kernel.py` + `tests/test_live_material_binding_d19.py`) **111 passed, 0 failed**를 확인했습니다.
-- **V3.1+ 이월 로드맵**: Cases 1/4/5 캐비티/기준해 마감, Auto-MultiZone 일반화, 로컬 기술 아카이브(`REA-BeidPrep`, `36c5e19`)의 `Adaptive THEx`·전략 포트폴리오·중립면 추출 선별 이식은 `v1.1+` 확장팩으로 분리합니다. [V3.0 마감선과 V3.1+ 로드맵](docs/mesher-v3-architecture-and-benchmarks.md#v30-stop-line-and-v31-roadmap)
+  - **V3.0 GUI 브리지 및 다크 테마 범례 잔류 수정 (`V3.0-GUI-Bridge`)**:
+    - `MeshCandidateDialog`(`src/caelab_prep/ui/mesh_workflow.py`)에서 R2 피라미드(`Pyramid5`) `"hybrid_hex_core"` 옵션을 `"mesher_v3"`(`CAELab 메시 V3 (영역 육면체·쐐기·사면체)`)로 대체하고, 대상 솔버(`opencourant`/`calculix`)·경계면 연결 방식(`conformal`/`tied`)·요소 차수(`1`/`2`)·`allow_tet_fallback` 제어, 한국어 오류 안내(`_format_v3_failure`) 및 `/INTER/TYPE2`·`*TIE` 적합성 배지를 연결했습니다(`Wedge6` 등 CalculiX 전용 후보는 미리보기 허용 + OpenRadioss 채택 차단 및 안내 툴팁).
+    - `ViewportInspectionBar._rebuild_legend()`(`src/caelab_prep/ui/viewport.py`)에서 이전 칩 위젯 제거 시 `hide(); setParent(None); deleteLater()`를 즉시 적용해 혼합 계열(Hex8+Wedge6)에서 단일 Hex8 모델 전환 시 다크 모드 `쐐기(Wedge6)` 잔류 칩 결함을 해소했습니다(`1440×900` 다크 한국어 슬라이스 캡처 시각 검증 완료).
+  - 집중 GUI/메셔/재료 검증 7개 스위트(`tests/test_prep_hybrid_slice_gui.py`, `test_mesh_workflow_ui.py`, `test_mesher_v3_kernel.py`, `test_live_material_binding_d19.py`, `test_prep_theme_and_hex_builder_ui.py`, `test_prep_presentation.py`, `test_viewport_visibility.py`, `QT_QPA_PLATFORM=offscreen`) **147 passed, 7 skipped, 0 failed**를 확인했습니다.
+- **V3.1+ 이월 로드맵**: Cases 1/4/5 캐비티/기준해 마감, Auto-MultiZone 일반화, 원격 동기화된 기술 아카이브(`REA-BeidPrep`, `bf3ca67`)의 `Adaptive THEx`·전략 포트폴리오·중립면 추출 선별 이식은 `v1.1+` 확장팩으로 분리합니다. [V3.0 마감선과 V3.1+ 로드맵](docs/mesher-v3-architecture-and-benchmarks.md#v30-stop-line-and-v31-roadmap)
 
 ## V3 STEP 메셔 개발 브랜치 — 2026-12-02
 

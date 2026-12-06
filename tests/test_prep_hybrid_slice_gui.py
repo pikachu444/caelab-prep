@@ -17,7 +17,7 @@ import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtWidgets import QApplication, QFrame, QLabel
 from vtkmodules.util.numpy_support import vtk_to_numpy
 
 vtk = pytest.importorskip("vtk")
@@ -297,9 +297,15 @@ def test_viewport_section_slice_crinkle_cut_and_7_family_color_scalars():
         _cleanup(view)
 
 
-def test_mesh_candidate_dialog_hybrid_hex_core_bracket_assembly_and_tet_fallback(tmp_path):
-    bracket_step, (bracket_vol,) = _write_fixture("bracket", tmp_path)
-    assembly_step, assembly_vols = _write_fixture("assembly", tmp_path)
+def test_mesh_candidate_dialog_mesher_v3_korean_en_and_session_adoption(tmp_path):
+    import mesher_v3_fixtures as referee
+    from caelab_prep.adapters.mesher_v3.native_export import ElementBlock, MeshResult
+    from caelab_prep.ui.mesh_workflow import MesherV3Candidate, build_mesher_v3_candidate
+
+    elbow_step = referee.write_step(2, tmp_path / "elbow_cad")
+    elbow_h = str(referee.TARGET_MM[2])
+    assembly9_step = referee.write_step(6, tmp_path / "assembly9_cad")
+    assembly9_h = str(referee.TARGET_MM[6])
 
     session = _create_session("mm")
     dialog = MeshCandidateDialog(
@@ -307,7 +313,7 @@ def test_mesh_candidate_dialog_hybrid_hex_core_bracket_assembly_and_tet_fallback
         enable_viewport=True,
         language="ko",
         theme_mode="dark",
-        initial_source_kind="hybrid_hex_core",
+        initial_source_kind="mesher_v3",
     )
     try:
         dialog.resize(1140, 780)
@@ -315,107 +321,132 @@ def test_mesh_candidate_dialog_hybrid_hex_core_bracket_assembly_and_tet_fallback
         QApplication.processEvents()
         if os.name == "nt" and Path(r"C:\Windows\Fonts").is_dir():
             assert "Malgun Gothic" in set(QFontDatabase.families())
-        assert dialog.source_kind.currentData() == "hybrid_hex_core"
-        assert dialog.core_size.isVisible()
-        assert dialog.boundary_size.isVisible()
-        assert dialog.safety_margin.isVisible()
+        assert dialog.source_kind.currentData() == "mesher_v3"
+        assert dialog.source_kind.findData("hybrid_hex_core") == -1
+        assert "CAELab 메시 V3" in dialog.source_kind.currentText()
+        assert dialog.v3_solver_target.isVisible()
+        assert dialog.v3_mode.isVisible()
+        assert dialog.v3_order.isVisible()
 
         # Korean input validation checks before generation
-        dialog.source.setText(str(bracket_step))
+        dialog.source.setText(str(elbow_step))
         dialog.output.setText("")
         assert not dialog.generate()
         assert "폴더" in dialog.error.text()
-        dialog.output.setText(str(tmp_path / "bracket_hybrid_out"))
-        dialog.core_size.setText("0")
+        dialog.output.setText(str(tmp_path / "elbow_v3_out"))
+        dialog.size.setText("0")
         assert not dialog.generate()
         assert "0보다 커야" in dialog.error.text()
-        dialog.core_size.accept_value("2.0")
-        dialog.safety_margin.setText("-0.5")
-        assert not dialog.generate()
-        assert "0 이상" in dialog.error.text()
 
-        # 1. Complex multi-feature bracket (Hex8 + Pyramid5 + Tet4)
-        dialog.boundary_size.accept_value("1.5")
-        dialog.safety_margin.accept_value("0.1")
+        # 1. Real V3 Conformal OpenCourant Hex8 generation on flanged elbow (Case 2)
+        dialog.size.accept_value(elbow_h)
+        dialog.v3_solver_target.setCurrentIndex(dialog.v3_solver_target.findData("opencourant"))
+        dialog.v3_mode.setCurrentIndex(dialog.v3_mode.findData("conformal"))
+        dialog.v3_order.setCurrentIndex(dialog.v3_order.findData(1))
         assert dialog.generate()
         _wait_dialog(dialog, timeout=90)
 
-        assert dialog.candidate is not None, dialog.error.text()
+        assert isinstance(dialog.candidate, MesherV3Candidate), dialog.error.text()
         assert dialog.readout_frame.isVisible()
-        # No duplicate min scaled Jacobian in summary (shown once in readout_frame)
-        assert "최소 스케일드 야코비안" not in dialog.summary.text()
-        counts_text = dialog.family_counts_label.text()
-        for fam in ("Hex8:", "Wedge6: 0", "Pyramid5:", "Tet4:"):
-            assert fam in counts_text
-        # Canonical casing & ordering in quality table column 0
-        q_families = [dialog.quality.item(r, 0).text() for r in range(dialog.quality.rowCount())]
-        assert q_families == ["Hex8", "Pyramid5", "Tet4"]
-        # Bracket hybrid must contain positive Hex8, Pyramid5, and Tet4 counts
         fam_counts = dialog.viewport.element_family_counts()
-        assert fam_counts["Hex8"] > 0
-        assert fam_counts["Pyramid5"] > 0
-        assert fam_counts["Tet4"] > 0
+        assert fam_counts.get("Hex8", 0) > 0
+        assert fam_counts.get("Pyramid5", 0) == 0
         assert "상대 CAD 체적 오차:" in dialog.volume_error_label.text()
         assert "최소 스케일드 야코비안:" in dialog.jacobian_sicn_label.text()
-        assert "최소 사면체 SICN:" in dialog.jacobian_sicn_label.text()
+        assert dialog.ccx_gate_badge.property("solverAdmissible") is True
+        assert dialog.radioss_gate_badge.property("solverAdmissible") is True
 
-        # Solver gate badges must explicitly flag Pyramid5 rejection for both solvers
-        assert dialog.ccx_gate_badge.property("solverAdmissible") is False
-        assert dialog.radioss_gate_badge.property("solverAdmissible") is False
-        assert "Pyramid5" in dialog.ccx_gate_badge.text() and "부적합" in dialog.ccx_gate_badge.text()
-        assert "Pyramid5" in dialog.radioss_gate_badge.text() and "부적합" in dialog.radioss_gate_badge.text()
-
-        # Verify Korean element-family chips in MeshCandidateDialog (1140x780, bar ~640px) are 100% unclipped
-        assert dialog.inspection_bar is not None
-        assert not dialog.inspection_bar.legend_container.isVisible()  # hidden in default "part" mode
+        # Inspection bar chips & X crinkle cut unclipped in dark KO
         QTest.mouseClick(dialog.inspection_bar.color_buttons["element_family"], Qt.MouseButton.LeftButton)
         QTest.mouseClick(dialog.inspection_bar.axis_buttons["x"], Qt.MouseButton.LeftButton)
         QApplication.processEvents()
         assert dialog.viewport.color_mode() == "element_family"
         assert dialog.viewport.section_slice()["axis"] == "x"
-        assert 0 < len(dialog.viewport.visible_cell_indices()) < sum(fam_counts.values())
-        _assert_inspection_bar_chips_unclipped(dialog.inspection_bar, context="dialog-ko-1140x780")
+        _assert_inspection_bar_chips_unclipped(dialog.inspection_bar, context="v3-dialog-ko-1140x780")
 
-        # Switch language dynamically to EN and Light theme -> badges, summary, and chips update cleanly
+        # Dynamic EN + Light switch preserves clean badges & source combo label
         dialog.apply_ui_language("en")
         dialog.apply_theme_mode("light")
         QApplication.processEvents()
-        assert "Minimum scaled Jacobian" not in dialog.summary.text()
-        assert "Pyramid5 transition elements" in dialog.ccx_gate_badge.text()
-        assert "Rejected" in dialog.ccx_gate_badge.text()
-        assert "Pyramid5 transition elements" in dialog.radioss_gate_badge.text()
-        _assert_inspection_bar_chips_unclipped(dialog.inspection_bar, context="dialog-en-1140x780")
+        assert "CAELab Mesher V3" in dialog.source_kind.currentText()
+        assert "Admissible" in dialog.radioss_gate_badge.text()
+        _assert_inspection_bar_chips_unclipped(dialog.inspection_bar, context="v3-dialog-en-1140x780")
 
-        # 2. 7-part bolted assembly via auto conformal hybrid assembly dispatch
-        dialog.source.setText(str(assembly_step))
-        dialog.output.setText(str(tmp_path / "assembly_hybrid_out"))
-        dialog.core_size.accept_value("2.0")
-        dialog.boundary_size.accept_value("1.5")
-        dialog.safety_margin.accept_value("0.0")
-        dialog.allow_tet_fallback.setChecked(True)
-        assert dialog.generate()
-        _wait_dialog(dialog, timeout=120)
-        assert dialog.candidate is not None, dialog.error.text()
-        assert len(dialog.candidate.native.parts) == len(assembly_vols) == 7
-        asm_counts = dialog.viewport.element_family_counts()
-        assert asm_counts["Hex8"] > 0 and asm_counts["Pyramid5"] > 0 and asm_counts["Tet4"] > 0
-        assert dialog.ccx_gate_badge.property("solverAdmissible") is False
-        assert dialog.radioss_gate_badge.property("solverAdmissible") is False
+        # Session adoption must succeed for pure OpenCourant Hex8 V3 candidate (/BRICK/)
+        assert dialog.adopt_button.isEnabled() is True
+        mat_idx = dialog.material.findData(next(c["id"] for c in session.list_cards() if "/MAT/" in c["keyword"]))
+        prop_idx = dialog.section.findData(next(c["id"] for c in session.list_cards() if "/PROP/" in c["keyword"]))
+        dialog.material.setCurrentIndex(mat_idx)
+        dialog.section.setCurrentIndex(prop_idx)
+        assert dialog.adopt() is True
+        _wait_dialog(dialog, timeout=60)
+        assert any(c["keyword"].startswith("/BRICK/") for c in session.list_cards())
 
-        # 3. Thin coreless solid with allow_tet_fallback=True -> pure Tet4 -> both solver badges VALID
-        dialog.core_size.accept_value("25.0")  # exceeds bracket extent -> triggers Tet4 fallback
-        dialog.source.setText(str(bracket_step))
-        dialog.output.setText(str(tmp_path / "bracket_fallback_out"))
-        dialog.allow_tet_fallback.setChecked(True)
-        assert dialog.generate()
-        _wait_dialog(dialog, timeout=90)
-        assert dialog.candidate is not None, dialog.error.text()
-        fb_counts = dialog.viewport.element_family_counts()
-        assert fb_counts == {"Tet4": fb_counts["Tet4"]} and fb_counts["Tet4"] > 0
-        assert dialog.ccx_gate_badge.property("solverAdmissible") is True
-        assert "C3D4" in dialog.ccx_gate_badge.text()
-        assert dialog.radioss_gate_badge.property("solverAdmissible") is True
-        assert "/TETRA4" in dialog.radioss_gate_badge.text()
+        # 2. 9-part bolted assembly (Case 6): OpenCourant conformal guides user cleanly; CalculiX conformal generates real Hex8+Wedge6 & gates OpenRadioss adoption
+        session2 = _create_session("mm")
+        dialog2 = MeshCandidateDialog(
+            session2,
+            enable_viewport=True,
+            language="ko",
+            theme_mode="dark",
+            initial_source_kind="mesher_v3",
+        )
+        try:
+            dialog2.resize(1140, 780)
+            dialog2.show()
+            dialog2.source.setText(str(assembly9_step))
+            dialog2.output.setText(str(tmp_path / "assembly9_v3_out"))
+            dialog2.size.accept_value(assembly9_h)
+            dialog2.v3_solver_target.setCurrentIndex(dialog2.v3_solver_target.findData("opencourant"))
+            dialog2.v3_mode.setCurrentIndex(dialog2.v3_mode.findData("conformal"))
+            dialog2.v3_order.setCurrentIndex(dialog2.v3_order.findData(1))
+            assert dialog2.generate()
+            _wait_dialog(dialog2, timeout=90)
+            assert dialog2.candidate is None
+            assert "타이드" in dialog2.error.text()
+
+            dialog2.v3_solver_target.setCurrentIndex(dialog2.v3_solver_target.findData("calculix"))
+            assert dialog2.generate()
+            _wait_dialog(dialog2, timeout=120)
+            assert isinstance(dialog2.candidate, MesherV3Candidate), dialog2.error.text()
+            counts_ccx = dialog2.viewport.element_family_counts()
+            assert counts_ccx.get("Hex8", 0) > 0 and counts_ccx.get("Wedge6", 0) > 0
+            assert dialog2.ccx_gate_badge.property("solverAdmissible") is True
+            assert dialog2.radioss_gate_badge.property("solverAdmissible") is False
+            assert dialog2.adopt_button.isEnabled() is False
+            assert "CalculiX" in dialog2.adopt_button.toolTip()
+
+            # 3. Real multi-part Tied OpenCourant CAD (star assembly) shows /INTER/TYPE2 badge & adopts cleanly
+            star_step = tmp_path / "star_tied.step"
+            with referee._sdk() as gmsh_ctx:
+                gmsh_ctx.model.add("star_tied")
+                for origin in ((1, 0, 0), (0, 1, 0), (0, 0, 1), (0, 0, 0), (1, 1, 1)):
+                    gmsh_ctx.model.occ.addBox(*origin, 1, 1, 1)
+                gmsh_ctx.model.occ.synchronize()
+                gmsh_ctx.write(str(star_step))
+
+            dialog2.source.setText(str(star_step))
+            dialog2.output.setText(str(tmp_path / "star_v3_out"))
+            dialog2.size.accept_value("0.5")
+            dialog2.v3_solver_target.setCurrentIndex(dialog2.v3_solver_target.findData("opencourant"))
+            dialog2.v3_mode.setCurrentIndex(dialog2.v3_mode.findData("tied"))
+            assert dialog2.generate()
+            _wait_dialog(dialog2, timeout=90)
+            assert isinstance(dialog2.candidate, MesherV3Candidate), dialog2.error.text()
+            assert len(dialog2.candidate.ties) == 3
+            assert "/INTER/TYPE2" in dialog2.radioss_gate_badge.text()
+            assert "*TIE" in dialog2.ccx_gate_badge.text()
+            assert dialog2.adopt_button.isEnabled() is True
+            mat2_idx = dialog2.material.findData(next(c["id"] for c in session2.list_cards() if "/MAT/" in c["keyword"]))
+            prop2_idx = dialog2.section.findData(next(c["id"] for c in session2.list_cards() if "/PROP/" in c["keyword"]))
+            dialog2.material.setCurrentIndex(mat2_idx)
+            dialog2.section.setCurrentIndex(prop2_idx)
+            assert dialog2.adopt() is True
+            _wait_dialog(dialog2, timeout=60)
+            assert any(c["keyword"].startswith("/BRICK/") for c in session2.list_cards())
+            assert any(c["keyword"].startswith("/INTER/TYPE2/") for c in session2.list_cards())
+        finally:
+            _cleanup(dialog2)
     finally:
         _cleanup(dialog)
 
@@ -469,14 +500,14 @@ def test_mesh_candidate_dialog_revolved_sweep_housing_and_non_axisymmetric_guida
         assert dialog.candidate is None
         ko_err = dialog.error.text()
         assert "비축대칭 형상 감지" in ko_err
-        assert "하이브리드 육면체 코어" in ko_err
+        assert "CAELab 메시 V3" in ko_err
 
         dialog.apply_ui_language("en")
         assert dialog.generate()
         _wait_dialog(dialog, timeout=60)
         en_err = dialog.error.text()
         assert "Non-axisymmetric CAD geometry detected" in en_err
-        assert "Hybrid Hex-Core" in en_err
+        assert "CAELab Mesher V3" in en_err
     finally:
         _cleanup(dialog)
 
@@ -672,3 +703,75 @@ def test_code_qa_regressions_preview_pick_revolved_2d_and_mean_ratio(tmp_path):
     for msg in ("no axial span", "no positive axial annulus", "preserve the complete source skin", "trimmed area of cad face"):
         assert "비축대칭 형상 감지" in _format_revolved_failure(ValueError(msg), ko=True)
         assert "Non-axisymmetric CAD geometry" in _format_revolved_failure(ValueError(msg), ko=False)
+
+
+def test_viewport_inspection_bar_clears_stale_chips_in_dark_mode(tmp_path):
+    from caelab_prep.adapters.mesher_v3.native_export import ElementBlock, MeshResult
+    from caelab_prep.ui.mesh_workflow import build_mesher_v3_candidate
+
+    xyz = np.array(
+        [
+            [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0],
+            [2.0, 0.0, 0.0], [2.0, 1.0, 0.0], [2.0, 0.0, 1.0], [2.0, 1.0, 1.0],
+        ],
+        dtype=float,
+    )
+    tags = np.arange(1, 13, dtype=int)
+    hex_wedge_res = MeshResult(
+        tmp_path / "hex_wedge.msh",
+        "calculix",
+        (),
+        (),
+        (),
+        tags,
+        xyz,
+        (
+            ElementBlock(1, 5, np.array([1]), np.array([[1, 2, 3, 4, 5, 6, 7, 8]])),
+            ElementBlock(2, 6, np.array([2]), np.array([[2, 9, 10, 6, 11, 12]])),
+        ),
+        1.5,
+        1.5,
+        0.8,
+    )
+    hex_only_res = MeshResult(
+        tmp_path / "hex_only.msh",
+        "opencourant",
+        (),
+        (),
+        (),
+        tags[:8],
+        xyz[:8],
+        (ElementBlock(1, 5, np.array([1]), np.array([[1, 2, 3, 4, 5, 6, 7, 8]])),),
+        1.0,
+        1.0,
+        0.9,
+    )
+
+    session = _create_session("mm")
+    window = MainWindow(session, enable_viewport=True, theme_mode="dark", ui_language="ko")
+    window._allow_close = True
+    try:
+        window.resize(1440, 900)
+        window.show()
+        bar = window.viewport_inspection_bar
+        QTest.mouseClick(bar.color_buttons["element_family"], Qt.MouseButton.LeftButton)
+
+        window.preview_candidate_mesh(
+            build_mesher_v3_candidate(hex_wedge_res, mode="conformal", solver_target="calculix"),
+            title="Case 6 혼합",
+        )
+        QApplication.processEvents()
+        chips_before = bar.legend_container.findChildren(QFrame, "familyLegendChip")
+        assert [c.property("elementFamily") for c in chips_before] == ["Hex8", "Wedge6"]
+
+        # Switching to Hex8-only must immediately unparent stale Wedge6 chips even before DeferredDelete flushes
+        window.preview_candidate_mesh(
+            build_mesher_v3_candidate(hex_only_res, mode="conformal", solver_target="opencourant"),
+            title="Case 2 육면체",
+        )
+        chips_after_immediate = bar.legend_container.findChildren(QFrame, "familyLegendChip")
+        assert [c.property("elementFamily") for c in chips_after_immediate] == ["Hex8"]
+        assert "쐐기" not in " ".join(lbl.text() for lbl in bar.legend_container.findChildren(QLabel))
+    finally:
+        _cleanup(window)
