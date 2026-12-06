@@ -214,7 +214,7 @@ class MesherV3Candidate:
 
 
 def _family_min_scaled_jacobians(native_mesh) -> dict[str, float]:
-    """Compute per-family minimum scaled Jacobian for solid families on a NativeMesh."""
+    """Compute per-family minimum scaled Jacobian for solid and shell families on a NativeMesh."""
     if native_mesh is None:
         return {}
     coords = {n.id: n.xyz for n in native_mesh.nodes}
@@ -228,39 +228,83 @@ def _family_min_scaled_jacobians(native_mesh) -> dict[str, float]:
         (3, (5, 4, 0)), (4, (3, 5, 1)), (5, (4, 3, 2)),
     )
     tet_corners = ((0, (1, 2, 3)), (1, (2, 0, 3)), (2, (0, 1, 3)), (3, (1, 0, 2)))
+    quad_corners = ((0, (1, 3)), (1, (2, 0)), (2, (3, 1)), (3, (0, 2)))
+    tri_corners = ((0, (1, 2)), (1, (2, 0)), (2, (0, 1)))
+    inv_sin60 = 2.0 / math.sqrt(3.0)
     for cell in native_mesh.elements:
         spec = _CELL_FAMILY_BY_GMSH.get((cell.dimension, cell.element_type, cell.order, len(cell.node_ids)))
-        if spec is None or cell.dimension != 3:
+        if spec is None or cell.dimension not in (2, 3):
             continue
         fam = spec[1]
-        if cell.element_type in (5, 17):
-            frames = hex_corners
-        elif cell.element_type in (6, 18):
-            frames = wedge_corners
-        elif cell.element_type in (4, 11):
-            frames = tet_corners
-        else:
-            continue
         pts = [coords[nid] for nid in cell.node_ids]
         cell_min = math.inf
-        for v, (n1, n2, n3) in frames:
-            v0 = pts[v]
-            e1 = (pts[n1][0] - v0[0], pts[n1][1] - v0[1], pts[n1][2] - v0[2])
-            e2 = (pts[n2][0] - v0[0], pts[n2][1] - v0[1], pts[n2][2] - v0[2])
-            e3 = (pts[n3][0] - v0[0], pts[n3][1] - v0[1], pts[n3][2] - v0[2])
-            l1 = math.hypot(*e1)
-            l2 = math.hypot(*e2)
-            l3 = math.hypot(*e3)
-            if min(l1, l2, l3) <= 0.0:
+        if cell.dimension == 2 and cell.element_type in (3, 16):
+            r1 = (pts[1][0] - pts[0][0], pts[1][1] - pts[0][1], pts[1][2] - pts[0][2])
+            r2 = (pts[3][0] - pts[0][0], pts[3][1] - pts[0][1], pts[3][2] - pts[0][2])
+            nx = r1[1] * r2[2] - r1[2] * r2[1]
+            ny = r1[2] * r2[0] - r1[0] * r2[2]
+            nz = r1[0] * r2[1] - r1[1] * r2[0]
+            n_len = math.hypot(nx, ny, nz)
+            if n_len <= 0.0:
                 cell_min = 0.0
-                break
-            cx = e2[1] * e3[2] - e2[2] * e3[1]
-            cy = e2[2] * e3[0] - e2[0] * e3[2]
-            cz = e2[0] * e3[1] - e2[1] * e3[0]
-            det = e1[0] * cx + e1[1] * cy + e1[2] * cz
-            sj = det / (l1 * l2 * l3)
-            if sj < cell_min:
-                cell_min = sj
+            else:
+                nu = (nx / n_len, ny / n_len, nz / n_len)
+                for v, (n1, n2) in quad_corners:
+                    v0 = pts[v]
+                    e1 = (pts[n1][0] - v0[0], pts[n1][1] - v0[1], pts[n1][2] - v0[2])
+                    e2 = (pts[n2][0] - v0[0], pts[n2][1] - v0[1], pts[n2][2] - v0[2])
+                    l1, l2 = math.hypot(*e1), math.hypot(*e2)
+                    if min(l1, l2) <= 0.0:
+                        cell_min = 0.0
+                        break
+                    cx = e1[1] * e2[2] - e1[2] * e2[1]
+                    cy = e1[2] * e2[0] - e1[0] * e2[2]
+                    cz = e1[0] * e2[1] - e1[1] * e2[0]
+                    sj = (cx * nu[0] + cy * nu[1] + cz * nu[2]) / (l1 * l2)
+                    if sj < cell_min:
+                        cell_min = sj
+        elif cell.dimension == 2 and cell.element_type in (2, 9):
+            for v, (n1, n2) in tri_corners:
+                v0 = pts[v]
+                e1 = (pts[n1][0] - v0[0], pts[n1][1] - v0[1], pts[n1][2] - v0[2])
+                e2 = (pts[n2][0] - v0[0], pts[n2][1] - v0[1], pts[n2][2] - v0[2])
+                l1, l2 = math.hypot(*e1), math.hypot(*e2)
+                if min(l1, l2) <= 0.0:
+                    cell_min = 0.0
+                    break
+                cx = e1[1] * e2[2] - e1[2] * e2[1]
+                cy = e1[2] * e2[0] - e1[0] * e2[2]
+                cz = e1[0] * e2[1] - e1[1] * e2[0]
+                sj = min(1.0, inv_sin60 * math.hypot(cx, cy, cz) / (l1 * l2))
+                if sj < cell_min:
+                    cell_min = sj
+        else:
+            if cell.element_type in (5, 17):
+                frames = hex_corners
+            elif cell.element_type in (6, 18):
+                frames = wedge_corners
+            elif cell.element_type in (4, 11):
+                frames = tet_corners
+            else:
+                continue
+            for v, (n1, n2, n3) in frames:
+                v0 = pts[v]
+                e1 = (pts[n1][0] - v0[0], pts[n1][1] - v0[1], pts[n1][2] - v0[2])
+                e2 = (pts[n2][0] - v0[0], pts[n2][1] - v0[1], pts[n2][2] - v0[2])
+                e3 = (pts[n3][0] - v0[0], pts[n3][1] - v0[1], pts[n3][2] - v0[2])
+                l1 = math.hypot(*e1)
+                l2 = math.hypot(*e2)
+                l3 = math.hypot(*e3)
+                if min(l1, l2, l3) <= 0.0:
+                    cell_min = 0.0
+                    break
+                cx = e2[1] * e3[2] - e2[2] * e3[1]
+                cy = e2[2] * e3[0] - e2[0] * e3[2]
+                cz = e2[0] * e3[1] - e2[1] * e3[0]
+                det = e1[0] * cx + e1[1] * cy + e1[2] * cz
+                sj = det / (l1 * l2 * l3)
+                if sj < cell_min:
+                    cell_min = sj
         if math.isfinite(cell_min):
             mins[fam] = min(mins.get(fam, math.inf), cell_min)
     return mins
@@ -602,7 +646,25 @@ def evaluate_solver_admissibility(native_mesh, *, ko: bool = False) -> dict[str,
     # 2. OpenCourant / OpenRadioss (align straight Tet10 adoption support with session _v3_rad)
     _rad_extended = {**_RAD, (11, 3, 2, 10): "/TETRA10"}
     rad_unsupported = _unsupported_families(_rad_extended)
+    curved_tet10_problem = None
     if native_mesh is not None and native_mesh.elements and not rad_unsupported:
+        tet10_cells = [c for c in native_mesh.elements if c.element_type == 11]
+        if tet10_cells:
+            from ..application.tet10_geometry import assess_straight_tet10
+            from ..cae_core.errors import PrepError
+            from ..radioss.modeling import real
+            coords = {n.id: n.xyz for n in native_mesh.nodes}
+            for cell in tet10_cells:
+                try:
+                    pts = tuple(tuple(float(real(v)) for v in coords[nid]) for nid in cell.node_ids)
+                except PrepError as exc:
+                    curved_tet10_problem = exc.code
+                    break
+                problem = assess_straight_tet10(pts)["problem"]
+                if problem:
+                    curved_tet10_problem = problem
+                    break
+    if native_mesh is not None and native_mesh.elements and not rad_unsupported and curved_tet10_problem is None:
         oc_kinds = tuple(sorted({
             _rad_extended[(c.element_type, c.dimension, c.order, len(c.node_ids))]
             for c in native_mesh.elements
@@ -620,7 +682,13 @@ def evaluate_solver_admissibility(native_mesh, *, ko: bool = False) -> dict[str,
         }
     else:
         rejected = tuple(rad_unsupported)
-        if pyramid_count > 0:
+        if curved_tet10_problem is not None:
+            reason = (
+                f"곡면 Tet10 — 직선 엣지 프로파일 미충족 ({curved_tet10_problem})"
+                if ko
+                else f"Curved Tet10 unsupported ({curved_tet10_problem})"
+            )
+        elif pyramid_count > 0:
             reason = (
                 f"Pyramid5 천이 요소({pyramid_count:,}개) 미지원"
                 if ko
@@ -2744,9 +2812,6 @@ class MeshCandidateDialog(QDialog):
 
     def _failed(self, exc):
         stale = getattr(exc, "code", None) in ("document_conflict", "revision_conflict", "document_epoch_conflict")
-        if getattr(exc, "code", None) == "generation_cancelled":
-            self.summary.setText("생성이 취소되었습니다. 모델은 변경되지 않았습니다." if self._ko() else "Generation cancelled. The model is unchanged.")
-            return
         if stale:
             self.candidate = None
             self.quality.setRowCount(0)

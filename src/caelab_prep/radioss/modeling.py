@@ -22,8 +22,10 @@ def native_identity(keyword):
     index = {"MAT": 3, "PROP": 3, "PART": 2, "FUNCT": 2, "GRNOD": 3,
              "SURF": 3, "BCS": 2, "CLOAD": 2, "INIVEL": 3, "INTER": 3, "TABLE": 3, "GRSH3N": 3, "GRSHEL": 3, "GRBRIC": 3, "GRQUAD": 3,
              "SKEW": 3, "FRAME": 3, "GRBEAM": 3, "GRTRUS": 3}.get(words[1] if len(words) > 1 else "")
-    if words[1:2] == ["SURF"] and len(words) > 3 and words[-1].isdigit():
-        return ("SURF", int(words[-1]))
+    if words[1:2] == ["SURF"] and len(words) > 3:
+        for token in words[2:]:
+            if token.isdigit():
+                return ("SURF", int(token))
     if index is not None and len(words) > index and words[index].isdigit():
         if words[1] == "PART" and (len(words) not in (3, 4) or (len(words) == 4 and not words[3].isdigit())):
             return None

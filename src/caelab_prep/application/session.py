@@ -794,22 +794,40 @@ class PrepSession(AnalysisCaseCommands, SourceModelCommands, ModelRelationComman
                             e2 = _sub(pts[n2], pts[v])
                             e3 = _sub(pts[n3], pts[v])
                             l1, l2, l3 = math.hypot(*e1), math.hypot(*e2), math.hypot(*e3)
-                            if min(l1, l2, l3) <= 1e-12:
+                            l_max = max(l1, l2, l3)
+                            if min(l1, l2, l3) <= 0.0 or min(l1, l2, l3) <= 1e-12 * l_max:
                                 raise PrepError("native_precision", "Native field rounding degenerated a V3 brick element.", {"element_id": cell.id})
                             det = sum(a * b for a, b in zip(e1, _cross(e2, e3)))
                             sj = det / (l1 * l2 * l3)
                             if not math.isfinite(sj) or sj <= 1e-6:
                                 raise PrepError("native_precision", "Native field rounding inverted or degenerated a V3 brick element.", {"element_id": cell.id})
+                        ex = tuple(0.125 * ((pts[1][c] - pts[0][c]) + (pts[2][c] - pts[3][c]) + (pts[5][c] - pts[4][c]) + (pts[6][c] - pts[7][c])) for c in range(3))
+                        ey = tuple(0.125 * ((pts[3][c] - pts[0][c]) + (pts[2][c] - pts[1][c]) + (pts[7][c] - pts[4][c]) + (pts[6][c] - pts[5][c])) for c in range(3))
+                        ez = tuple(0.125 * ((pts[4][c] - pts[0][c]) + (pts[5][c] - pts[1][c]) + (pts[6][c] - pts[2][c]) + (pts[7][c] - pts[3][c])) for c in range(3))
+                        lx, ly, lz = math.hypot(*ex), math.hypot(*ey), math.hypot(*ez)
+                        l_cmax = max(lx, ly, lz)
+                        if min(lx, ly, lz) <= 0.0 or min(lx, ly, lz) <= 1e-12 * l_cmax:
+                            raise PrepError("native_precision", "Native field rounding degenerated a V3 brick element center.", {"element_id": cell.id})
+                        c_sj = sum(a * b for a, b in zip(ex, _cross(ey, ez))) / (lx * ly * lz)
+                        if not math.isfinite(c_sj) or c_sj <= 1e-6:
+                            raise PrepError("native_precision", "Native field rounding inverted or degenerated a V3 brick element center.", {"element_id": cell.id})
                     elif cell.element_type == 3:
-                        n0 = _cross(_sub(pts[1], pts[0]), _sub(pts[3], pts[0]))
+                        e01 = _sub(pts[1], pts[0])
+                        e03 = _sub(pts[3], pts[0])
+                        l01, l03 = math.hypot(*e01), math.hypot(*e03)
+                        n0 = _cross(e01, e03)
                         n0_len = math.hypot(*n0)
-                        if not math.isfinite(n0_len) or n0_len <= 1e-12:
+                        if min(l01, l03) <= 0.0 or not math.isfinite(n0_len) or n0_len <= 1e-12 * l01 * l03:
                             raise PrepError("native_precision", "Native field rounding degenerated a V3 quad shell element.", {"element_id": cell.id})
                         for tri_idx in ((0, 1, 2), (0, 2, 3), (1, 2, 3), (3, 0, 1)):
                             tri_pts = [pts[k] for k in tri_idx]
                             q, area, norm_area = triangle_quality(tri_pts)
                             tri_n = _cross(_sub(tri_pts[1], tri_pts[0]), _sub(tri_pts[2], tri_pts[0]))
-                            if not all(math.isfinite(v) for v in (q, area, norm_area)) or norm_area <= 1e-12 or sum(a * b for a, b in zip(tri_n, n0)) <= 0.0:
+                            tri_n_len = math.hypot(*tri_n)
+                            if (not all(math.isfinite(v) for v in (q, area, norm_area))
+                                    or norm_area <= 1e-12
+                                    or tri_n_len <= 0.0
+                                    or sum(a * b for a, b in zip(tri_n, n0)) <= 1e-6 * tri_n_len * n0_len):
                                 raise PrepError("native_precision", "Native field rounding inverted or degenerated a V3 quad shell element.", {"element_id": cell.id})
                     elif cell.element_type in (2, 4):
                         q, measure, normalized = (triangle_quality(pts) if cell.element_type == 2 else tetrahedron_quality(pts))
@@ -877,8 +895,10 @@ class PrepSession(AnalysisCaseCommands, SourceModelCommands, ModelRelationComman
                         kw_words = card["keyword"].strip().upper().split("/")
                         if (identity := native_identity(card["keyword"])) and identity[0] == ns:
                             used_ns.add(identity[1])
-                        elif len(kw_words) > 3 and kw_words[1] == ns and kw_words[-1].isdigit():
-                            used_ns.add(int(kw_words[-1]))
+                        elif len(kw_words) > 3 and kw_words[1] == ns:
+                            tok = next((w for w in kw_words[2:] if w.isdigit()), None)
+                            if tok is not None:
+                                used_ns.add(int(tok))
                     ns_used[ns] = used_ns
                 def _alloc(ns):
                     nxt = 1

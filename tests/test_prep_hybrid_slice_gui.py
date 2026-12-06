@@ -839,3 +839,50 @@ def test_mesher_v3_dialog_codex_qa_regressions(tmp_path):
         assert sj_by_fam["Hex8"] != sj_by_fam["Wedge6"]
     finally:
         _cleanup(dialog)
+
+    # #6. Curved Tet10 (midside offset 0.001 mm) makes Radioss badge passed=False
+    xyz_t10_curved = np.array(
+        [
+            [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0],
+            [0.5, 0.001, 0.0], [0.5, 0.5, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.5], [0.5, 0.0, 0.5], [0.0, 0.5, 0.5],
+        ],
+        dtype=float,
+    )
+    res_t10_c = MeshResult(
+        tmp_path / "t10_curved.msh", "opencourant", (), (), (), np.arange(1, 11), xyz_t10_curved,
+        (ElementBlock(1, 11, np.array([1]), np.array([list(range(1, 11))])),), 0.16, 0.16, 0.8,
+    )
+    assert evaluate_solver_admissibility(res_t10_c.to_native_mesh(), ko=False)["radioss"]["passed"] is False
+
+    # #7 & #9. Cancel cleanup restores retry + closing, and mixed 2D shells (Quad4+Tri3) populate numeric min SJ
+    from caelab_prep.cae_core.errors import PrepError
+    res_shell_mix = MeshResult(
+        tmp_path / "shell_mix.msh", "calculix", (), (), (), np.arange(1, 6),
+        np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [2.0, 0.5, 0.0]]),
+        (
+            ElementBlock(1, 3, np.array([1]), np.array([[1, 2, 3, 4]])),
+            ElementBlock(2, 2, np.array([2]), np.array([[2, 5, 3]])),
+        ),
+        1.5, 1.5, 0.8,
+    )
+    dialog2 = MeshCandidateDialog(session, enable_viewport=False, language="en", theme_mode="dark", initial_source_kind="mesher_v3")
+    try:
+        dialog2.present_candidate(build_mesher_v3_candidate(res_shell_mix))
+        sh_sj = {dialog2.quality.item(r, 0).text(): dialog2.quality.item(r, 2).text() for r in range(dialog2.quality.rowCount())}
+        assert sh_sj["Quad4"] != "—" and float(sh_sj["Quad4"]) > 0.0
+        assert sh_sj["Tri3"] != "—" and float(sh_sj["Tri3"]) > 0.0
+
+        dialog2._task = object()
+        dialog2._running(True)
+        dialog2._failed(PrepError("generation_cancelled", "Cancelled."))
+        assert dialog2._task is None
+        assert dialog2.generate_button.isEnabled() is True
+
+        dialog2._task = object()
+        dialog2._running(True)
+        dialog2._closing = True
+        dialog2._failed(PrepError("generation_cancelled", "Cancelled."))
+        assert dialog2._task is None
+        assert dialog2.isVisible() is False
+    finally:
+        _cleanup(dialog2)

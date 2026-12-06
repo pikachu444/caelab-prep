@@ -497,3 +497,207 @@ def test_prep_session_v3_codex_qa_regressions(tmp_path):
         generate_v3(dummy_step, tmp_path / "cancelled_out", 1.0, 1, "conformal", "opencourant", False, cancel_event=ev)
     assert c_exc.value.code == "generation_cancelled"
     assert not (tmp_path / "cancelled_out" / "candidate.msh").exists()
+
+
+def test_prep_session_v3_reverify_qa_regressions(tmp_path):
+    """Regression suite for Codex re-verify findings #1-#5 on Mesher V3 session & DTO validation."""
+    import tracemalloc
+    from dataclasses import replace
+    from caelab_prep.adapters.mesher_v3.native_export import ElementBlock, MeshResult, TieSurface
+    from caelab_prep.application.mesh_candidates import validate_native_mesh
+    from caelab_prep.application.session import PrepSession
+    from caelab_prep.cae_core.errors import PrepError
+
+    xyz = np.array(
+        [
+            [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0],
+            [2.0, 0.0, 0.0], [2.0, 1.0, 0.0], [2.0, 0.0, 1.0], [3.0, 1.0, 1.0],
+        ],
+        dtype=float,
+    )
+    tags = np.arange(1, 13, dtype=int)
+    res_tied = MeshResult(
+        tmp_path / "tied_unit.msh",
+        "opencourant",
+        (),
+        (),
+        (TieSurface((11, 12), ((10, 4),)),),
+        tags,
+        xyz,
+        (
+            ElementBlock(1, 5, np.array([10]), np.array([[1, 2, 3, 4, 5, 6, 7, 8]])),
+            ElementBlock(2, 4, np.array([11]), np.array([[9, 10, 11, 12]])),
+        ),
+        2.0,
+        2.0,
+        0.8,
+    )
+
+    # #1. Existing /SURF/GRBRIC/EXT/1/99 and /SURF/SEG/1/99 (unit_ID=99) reserve surface ID 1 -> emit /SURF/SEG/2
+    for surf_kw in ("/SURF/GRBRIC/EXT/1/99\nSurf with unit\n         1", "/SURF/SEG/1/99\nSeg with unit\n         1         1         2         3         4"):
+        starter_u = _seed_v3_starter(tmp_path / f"surf_unit_{'ext' if 'GRBRIC' in surf_kw else 'seg'}")
+        starter_u.write_bytes(starter_u.read_bytes().replace(b"/END", surf_kw.encode("ascii") + b"\n/END"))
+        su = PrepSession()
+        su.open_rad(starter_u)
+        su.adopt_mesh_candidate(
+            res_tied.to_native_mesh(),
+            material_id=next(c["id"] for c in su.list_cards() if c["keyword"] == "/MAT/LAW1/1"),
+            property_id=next(c["id"] for c in su.list_cards() if c["keyword"] == "/PROP/SOLID/1"),
+        )
+        seg_kws = sorted(c["keyword"] for c in su.list_cards() if c["keyword"].startswith("/SURF/SEG/"))
+        assert "/SURF/SEG/1" not in seg_kws and "/SURF/SEG/2" in seg_kws
+
+    # #2a. Hex8 with 8 positive corners but negative center determinant (-0.015625) fails adoption
+    bad_center_xyz = np.array(
+        [[0, 0, 0], [2, -1, 2], [3, -1, 2], [0, 1, 0], [0, 0, 1], [2, 2, 3], [1, 1, 1], [-2, -1, 1]],
+        dtype=float,
+    )
+    bad_center = MeshResult(
+        tmp_path / "bad_center.msh", "opencourant", (), (), (), tags[:8], bad_center_xyz,
+        (ElementBlock(1, 5, np.array([1]), np.array([[1, 2, 3, 4, 5, 6, 7, 8]])),), None, None, None,
+    )
+    starter_c = _seed_v3_starter(tmp_path / "bad_center_case")
+    sc = PrepSession()
+    sc.open_rad(starter_c)
+    with pytest.raises(PrepError) as c_exc:
+        sc.adopt_mesh_candidate(
+            bad_center.to_native_mesh(),
+            material_id=next(c["id"] for c in sc.list_cards() if c["keyword"] == "/MAT/LAW1/1"),
+            property_id=next(c["id"] for c in sc.list_cards() if c["keyword"] == "/PROP/SOLID/1"),
+        )
+    assert c_exc.value.code == "native_precision"
+
+    # #2b. Valid 1e-7 mm square Quad4 shell survives scale-invariant adoption
+    starter_sh = tmp_path / "tiny_quad"
+    starter_sh.mkdir()
+    rad_sh = starter_sh / "tiny_0000.rad"
+    rad_sh.write_text(
+        "/BEGIN\nTiny Quad\n      2024         0\n         kg        mm        ms\n"
+        "/NODE\n         1               0.0               0.0               0.0\n"
+        "         2               1.0               0.0               0.0\n"
+        "         3               1.0               1.0               0.0\n"
+        "         4               0.0               1.0               0.0\n"
+        "/MAT/LAW1/1\nSteel\n 7.85e-06\n    210000       0.3\n"
+        "/PROP/SHELL/1\nShell 1\n         1         0         0         0         0\n       1.0\n"
+        "/PART/1\nOld\n         1         1         0\n"
+        "/SHELL/1\n         1         1         2         3         4\n/END\n",
+        encoding="utf-8",
+    )
+    tiny_q = MeshResult(
+        tmp_path / "tiny_q.msh", "opencourant", (), (), (), np.arange(1, 5),
+        np.array([[0.0, 0.0, 0.0], [1e-7, 0.0, 0.0], [1e-7, 1e-7, 0.0], [0.0, 1e-7, 0.0]]),
+        (ElementBlock(1, 3, np.array([1]), np.array([[1, 2, 3, 4]])),), None, None, None,
+    )
+    ss = PrepSession()
+    ss.open_rad(rad_sh)
+    ss.adopt_mesh_candidate(
+        tiny_q.to_native_mesh(),
+        material_id=next(c["id"] for c in ss.list_cards() if c["keyword"] == "/MAT/LAW1/1"),
+        property_id=next(c["id"] for c in ss.list_cards() if c["keyword"] == "/PROP/SHELL/1"),
+    )
+
+    # #3a. Same secondary node in two ties with different master faces fails DTO validation
+    base_native = res_tied.to_native_mesh()
+    xyz2 = np.vstack([xyz, [[3.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 1.0, 0.0], [3.0, 1.0, 0.0],
+                            [3.0, 0.0, 1.0], [4.0, 0.0, 1.0], [4.0, 1.0, 1.0], [3.0, 1.0, 1.0]]])
+    res_two_master = MeshResult(
+        tmp_path / "two_master.msh", "opencourant", (), (), (), np.arange(1, 21), xyz2,
+        (
+            ElementBlock(1, 5, np.array([10, 20]), np.array([[1, 2, 3, 4, 5, 6, 7, 8], list(range(13, 21))])),
+            ElementBlock(2, 4, np.array([11]), np.array([[9, 10, 11, 12]])),
+        ),
+        None, None, None,
+    ).to_native_mesh()
+    with pytest.raises(PrepError, match="secondary node"):
+        validate_native_mesh(replace(res_two_master, ties=(TieSurface((11,), ((10, 4),)), TieSurface((11,), ((20, 4),)))))
+
+    # #3b. Large valid tie (256 slaves x 256 master bricks) does not allocate O(S*M) tie pairs
+    n_sl, n_ms = 256, 256
+    big_nodes = tuple(
+        type(base_native.nodes[0])(i + 1, (float(i % 16), float(i // 16), 0.0))
+        for i in range(n_sl + n_ms * 8)
+    )
+    big_hexes = tuple(
+        replace(
+            base_native.elements[0],
+            id=1000 + b,
+            dimension=3,
+            element_type=5,
+            order=1,
+            node_ids=tuple(n_sl + 1 + b * 8 + k for k in range(8)),
+            part_uuid=base_native.parts[0].uuid,
+        )
+        for b in range(n_ms)
+    )
+    big_tets = tuple(
+        replace(
+            base_native.elements[0],
+            id=5000 + s,
+            dimension=3,
+            element_type=4,
+            order=1,
+            node_ids=(1 + (s % (n_sl - 3)), 2 + (s % (n_sl - 3)), 3 + (s % (n_sl - 3)), 4 + (s % (n_sl - 3))),
+            part_uuid=base_native.parts[1].uuid,
+        )
+        for s in range(n_sl - 4)
+    )
+    big_parts = (
+        replace(base_native.parts[0], element_ids=tuple(c.id for c in big_hexes)),
+        replace(base_native.parts[1], element_ids=tuple(c.id for c in big_tets)),
+    )
+    big_native = replace(
+        base_native,
+        nodes=big_nodes,
+        elements=big_hexes + big_tets,
+        parts=big_parts,
+        ties=(TieSurface(tuple(range(1, n_sl - 3)), tuple((1000 + b, 4) for b in range(n_ms))),),
+    )
+    tracemalloc.start()
+    validate_native_mesh(big_native)
+    _cur, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert peak < 5 * 1024 * 1024
+
+    # #4. Dangling /INTER/TYPE2 (GRNOD 999 / SURF 888) and dangling /SURF/SEG nodes fail validate_analysis_case
+    starter_d = _seed_v3_starter(tmp_path / "dangling_type2")
+    starter_d.write_bytes(
+        starter_d.read_bytes().replace(
+            b"/END",
+            b"/INTER/TYPE2/99\nDangling tie\n       999       888         0         1\n/END",
+        )
+    )
+    sd = PrepSession()
+    sd.open_rad(starter_d)
+    dc = sd.create_analysis_case("Dangling tie", [], 0.01, 0.001, "s")["case_id"]
+    with pytest.raises(PrepError) as d_exc:
+        sd.validate_analysis_case(dc)
+    assert d_exc.value.code == "dangling_reference"
+
+    starter_seg = _seed_v3_starter(tmp_path / "dangling_seg")
+    starter_seg.write_bytes(
+        starter_seg.read_bytes().replace(
+            b"/END",
+            b"/SURF/SEG/55\nDangling seg\n         1         1         2         3       999\n/END",
+        )
+    )
+    sg = PrepSession()
+    sg.open_rad(starter_seg)
+    sc_id = sg.create_analysis_case("Dangling seg", [], 0.01, 0.001, "s")["case_id"]
+    with pytest.raises(PrepError) as sg_exc:
+        sg.validate_analysis_case(sc_id)
+    assert sg_exc.value.code == "dangling_reference"
+
+    # #5. Vertical tab \v in mesh_uuid, string omitted_boundary_cells, float/unhashable element_type fail cleanly
+    with pytest.raises(PrepError) as vt_exc:
+        validate_native_mesh(replace(base_native, mesh_uuid="bad\vuuid"))
+    assert vt_exc.value.code == "invalid_native_mesh"
+    with pytest.raises(PrepError) as ob_exc:
+        validate_native_mesh(replace(base_native, omitted_boundary_cells="0"))
+    assert ob_exc.value.code == "invalid_native_mesh"
+    with pytest.raises(PrepError) as fl_exc:
+        validate_native_mesh(replace(base_native, elements=(replace(base_native.elements[0], element_type=5.0), *base_native.elements[1:])))
+    assert fl_exc.value.code == "invalid_native_mesh"
+    with pytest.raises(PrepError) as ls_exc:
+        validate_native_mesh(replace(base_native, elements=(replace(base_native.elements[0], element_type=[]), *base_native.elements[1:])))
+    assert ls_exc.value.code == "invalid_native_mesh"
