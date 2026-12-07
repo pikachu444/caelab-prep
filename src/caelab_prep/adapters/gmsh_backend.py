@@ -75,7 +75,8 @@ _GMSH_RUNTIME_HINT = (
 )
 
 
-def _import_gmsh():
+def import_gmsh_sdk():
+    """Import ``gmsh`` without raising raw import errors; distinguishes missing pip package vs native load."""
     try:
         import gmsh
     except OSError as exc:
@@ -98,6 +99,9 @@ def _import_gmsh():
             "dependency_error", f"Gmsh native shared library was not found. {_GMSH_RUNTIME_HINT}",
         )
     return gmsh
+
+
+_import_gmsh = import_gmsh_sdk
 
 
 _MM_COORDINATE_FORMATS = frozenset({".step", ".stp", ".iges", ".igs"})

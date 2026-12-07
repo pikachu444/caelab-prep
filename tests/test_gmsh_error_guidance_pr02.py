@@ -164,3 +164,33 @@ def test_cli_inspect_reads_rad_with_gmsh_blocked(stub_gmsh):
     assert result.returncode == 0, result.stdout
     assert result.stderr == ""
     assert json.loads(result.stdout)["document_id"]
+
+
+@pytest.mark.parametrize("stub", [_MISSING, f"raise OSError({_LOAD_FAILURE!r})"], ids=["missing", "native-load"])
+def test_structured_mesh_worker_reports_startup_errors_with_guidance(stub_gmsh, tmp_path, stub):
+    stub_gmsh(stub)
+    recipe = {
+        "mode": "hex",
+        "unit": "cm",
+        "corners": [[0, 0, 0], [4, 0, 0], [3, 2, 0], [0.5, 2, 0]],
+        "divisions": [4, 2],
+        "vector": [0.5, 0.2, 2],
+        "layers": 2,
+        "name": "User sweep",
+    }
+    recipe_path = tmp_path / "recipe.json"
+    recipe_path.write_text(json.dumps(recipe), encoding="utf-8")
+    out_dir = tmp_path / "structured_out"
+    result = subprocess.run(
+        [sys.executable, "-m", "caelab_prep.application.structured_mesh_worker", str(recipe_path), str(out_dir)],
+        capture_output=True, text=True, encoding="utf-8",
+    )
+
+    assert result.returncode == 1
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is False
+    assert payload["error"]["code"] == "dependency_error"
+    if stub == _MISSING:
+        _assert_install_guidance(payload["error"]["message"])
+    else:
+        _assert_runtime_guidance(payload["error"]["message"], "shared library could not be loaded", _LOAD_FAILURE)
