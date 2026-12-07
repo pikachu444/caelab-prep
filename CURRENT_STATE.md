@@ -2,6 +2,12 @@
 
 실행 순서는 [단계 계획 앞부분](docs/execution-stages.md#execution-order)을 따릅니다. 첫 코드는 D03 표시 갱신이며 D23/D38의 기존 과업 확인, D24/D25 성능·편집 확대, D26–D31 메시·8제품 후속, D19 재료 적용, D33/D34/D36 실제 환경·전체 인수까지 이어갑니다. 이 문서의 N01–N26 상태와 7/16/3 분류는 유지합니다.
 
+## Wave 1 개선 (`PR-02` Gmsh 오류 안내 구분) — 2026-12-07
+
+- **`PR-02` (#89 — Gmsh 누락 vs 런타임 DLL/초기화 오류 구분 안내)**:
+  - `src/caelab_prep/adapters/gmsh_backend.py`, `src/caelab_prep/adapters/gmsh_worker.py`, `src/caelab_prep/adapters/mesher_v3/pipeline.py`에서 `ModuleNotFoundError("gmsh")`와 네이티브 공유 라이브러리(`libgmsh`/DLL)·`gmsh.initialize()` 실패를 분리해 원인별 조치 명령(`python -m pip install "gmsh==4.15.2"` / `python -m pip install -e ".[cad]"`) 및 런타임 진단 정보를 표시합니다.
+  - `tests/test_gmsh_error_guidance_pr02.py`를 추가하고 `.github/workflows/prep-tests.yml` `document` 잡에 등록했습니다.
+
 ## V3.0 STEP 메셔 안정화 마감선 및 PrepSession/재료 IPC 확장 — 2026-12-03
 
 - **V3.0 Stop-Line (`feature/prep-mesher-v3`, `4affee5` 이후 통합)**:

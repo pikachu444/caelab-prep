@@ -17,6 +17,7 @@ import re
 import sys
 import time
 
+from ..adapters.gmsh_backend import DependencyError, _GMSH_RUNTIME_HINT, import_gmsh_sdk
 from ..cae_core.errors import PrepError
 from .structured_geometry import MAX_RECIPE_BYTES, validate_recipe
 
@@ -167,13 +168,23 @@ def _validate_inventory(snapshot, spec, expected, names):
 
 
 def _compile(spec, expected, folder, report):
-    import gmsh
+    try:
+        gmsh = import_gmsh_sdk()
+    except DependencyError as exc:
+        raise PrepError(exc.code, str(exc), exc.details) from exc
 
-    report["backend"] = {"name": "gmsh", "version": gmsh.__version__}
-    _check(gmsh.__version__ == SDK_VERSION, "Structured recipes require Gmsh " + SDK_VERSION, "unsupported_sdk_version")
+    report["backend"] = {"name": "gmsh", "version": getattr(gmsh, "__version__", None)}
+    _check(getattr(gmsh, "__version__", None) == SDK_VERSION, "Structured recipes require Gmsh " + SDK_VERSION, "unsupported_sdk_version")
     initialized = logging = False
     try:
-        gmsh.initialize([], readConfigFiles=False, interruptible=False)
+        try:
+            gmsh.initialize([], readConfigFiles=False, interruptible=False)
+        except OSError as exc:
+            raise PrepError("dependency_error", f"Gmsh initialization failed. {_GMSH_RUNTIME_HINT} Details: {exc}",
+                            {"diagnostic": str(exc)}) from exc
+        except Exception as exc:
+            raise PrepError("sdk_error", f"Gmsh initialization failed. {_GMSH_RUNTIME_HINT} Details: {exc}",
+                            {"diagnostic": str(exc)}) from exc
         initialized = True
         gmsh.option.setNumber("General.Terminal", 0)
         gmsh.option.setNumber("General.NumThreads", 1)
