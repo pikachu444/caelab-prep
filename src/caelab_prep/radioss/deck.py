@@ -16,7 +16,9 @@ import re
 from uuid import UUID, uuid4, uuid5
 
 from ..cae_core.errors import PrepError
-from .modeling import ELEMENT_ALIASES, condition_scalar_default, reject_default_zero
+from .modeling import (ELEMENT_ALIASES, JOHNSON_COOK_MATERIALS, LAW2_FIELDS, LAW2_FIELD_UNITS,
+                       STRUCTURAL_MATERIALS, condition_scalar_default, material_family,
+                       reject_default_zero, validate_law2_coupling)
 
 
 def number(value: str) -> float:
@@ -160,6 +162,10 @@ class DeckResource:
             data = tuple(i for i in range(start + 1, stop)
                          if i not in filename_rows and self.lines[i].strip() and not self.lines[i].lstrip().startswith("#"))
             category = self._category(keyword)
+            if category == "Materials":
+                # File directives after a material must not enter a copied or deleted card.
+                last_data = data[-1] if data else start
+                stop = next((i for i in range(last_data + 1, stop) if _FILE_DIRECTIVE.match(self.lines[i])), stop)
             if include_starts and category in ("Nodes", "Elements"):
                 # A directive following the last mesh row belongs to the file.
                 boundary = bisect_right(include_starts, data[-1] if data else start)
@@ -261,10 +267,19 @@ class DeckResource:
         key = card.keyword.upper().split("/")
         data = card.data
         fields: list[Field] = []
-        if len(key) > 2 and key[1] == "MAT" and key[2] in ("LAW1", "ELAST", "LAW36", "PLAS_TAB") and len(data) >= 3:
+        law = material_family(card.keyword) if key[1] == "MAT" else None
+        if law in STRUCTURAL_MATERIALS and len(data) >= 3:
             fields = [Field("density", "밀도 (입력 덱 단위)", "float", data[1], 0, 20, 0, strict_minimum=True),
                       Field("young_modulus", "Young 계수 (입력 덱 단위)", "float", data[2], 0, 20, 0, strict_minimum=True),
                       Field("poisson_ratio", "Poisson 비", "float", data[2], 20, 40, -1, 0.5, True, True)]
+            if law in JOHNSON_COOK_MATERIALS:
+                iflag = self.lines[data[2]].rstrip("\r\n")[40:50].strip()
+                for field in LAW2_FIELDS:
+                    if field.row >= len(data) or (field.name in ("a", "b", "n") and iflag not in ("", "0")):
+                        continue
+                    fields.append(Field(field.name, field.label, "float", data[field.row], field.start,
+                                        field.start + 20, 0, field.maximum, strict_minimum=field.name == "a",
+                                        blank_default=None if field.name == "a" else 0.))
         elif (len(key) in (3, 4) and key[1] == "PART" and key[2].isdigit()
               and (len(key) == 3 or key[3].isdigit()) and len(data) >= 2):
             fields = [Field("property_id", "Property ID", "int", data[1], 0, 10, 1),
@@ -426,6 +441,11 @@ class DeckResource:
             from .modeling import curve_points
             merged = {name: patches.get(card_id, {}).get(name, self._read_field(field)) for name, field in schema.items()}
             curve_points([(merged.get(f"point_{i}_x"), merged.get(f"point_{i}_y")) for i in range(len(self.card(card_id).data) - 1)])
+        law2_changes = values.keys() & LAW2_FIELD_UNITS.keys()
+        if law2_changes and material_family(self.card(card_id).keyword) in JOHNSON_COOK_MATERIALS:
+            merged = {name: patches.get(card_id, {}).get(name, self._read_field(schema[name]))
+                      for name in schema.keys() & LAW2_FIELD_UNITS.keys()}
+            validate_law2_coupling(merged, law2_changes)
         return result
 
     def snapshot(self) -> dict:

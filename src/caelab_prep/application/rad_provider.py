@@ -14,7 +14,8 @@ import re
 
 from .contracts import ObjectRef, OperationRequest, OperationSpec, PropertySpec, SetProperties, TreeNode
 from ..cae_core.errors import PrepError
-from ..radioss.modeling import ELEMENT_GROUP_PAIRS, TYPE14_PROPERTIES
+from ..radioss.modeling import (ELEMENT_GROUP_PAIRS, JOHNSON_COOK_MATERIALS, LAW2_FIELDS,
+                                LAW2_FIELD_UNITS, STRUCTURAL_MATERIALS, TYPE14_PROPERTIES, material_family)
 
 
 _LABELS = {
@@ -30,6 +31,7 @@ _ICONS = {"Materials": "material", "Properties": "section", "Parts": "part", "No
 
 CREATE_OPERATIONS = {
     "material.create": ("Create material", "create_material"),
+    "material.law2.create": ("Create Johnson-Cook material", "create_material"),
     "section.create": ("Create shell section", "create_shell_property"),
     "solid_section.create": ("Create solid section", "create_solid_property"),
     "coordinate_system.create": ("Create fixed coordinate system", "create_coordinate_system"),
@@ -144,6 +146,8 @@ class RadProvider:
             "thickness": (length, l, {"mm": .001, "cm": .01, "m": 1.}),
             "velocity": (length/time, f"{l}/{t}", {"mm/s": .001, "m/s": 1., "mm/ms": 1.}),
         }
+        if words[1] == "MAT" and words[2] in JOHNSON_COOK_MATERIALS:
+            dimensions.update({name: dimensions["young_modulus"] for name in ("a", "b", "sig_max0")})
         if words[1] == "CLOAD":
             direction = next((spec.value for spec in specs if spec.name == "direction"), None)
             if direction in ("X", "Y", "Z"):
@@ -213,7 +217,8 @@ class RadProvider:
                                  unit_context=context, coordinate_frame="native skew reference in card"),)
         return tuple(PropertySpec(field["name"], _LABELS.get(field["name"], field["label"]),
                                   field["value"], kind="bool" if field["type"] == "bool" else "number",
-                                  unit="" if field["type"] == "bool" or field["name"] in ("poisson_ratio", "friction") else "input deck",
+                                  unit=LAW2_FIELD_UNITS.get(field["name"], "" if field["type"] == "bool"
+                                      or field["name"] in ("poisson_ratio", "friction") else "input deck"),
                                   editable=field.get("writable", True), minimum=field.get("minimum"),
                                   maximum=field.get("maximum"), unit_context=context) for field in fields)
 
@@ -313,9 +318,8 @@ class RadProvider:
     @staticmethod
     def _creatable_card(card):
         words = card["keyword"].upper().split("/")
-        return (len(words) >= 4 and
-                ((words[1] == "MAT" and words[2] in ("LAW1", "ELAST", "LAW36", "PLAS_TAB")) or
-                 (words[1] == "PROP" and words[2] in ("SHELL", "TYPE1", "SOLID", "TYPE14")) or
+        return material_family(card["keyword"]) in STRUCTURAL_MATERIALS or (len(words) >= 4 and
+                ((words[1] == "PROP" and words[2] in ("SHELL", "TYPE1", "SOLID", "TYPE14")) or
                  tuple(words[1:3]) in (("GRNOD", "NODE"), *ELEMENT_GROUP_PAIRS,
                                       ("SURF", "PART"), ("INIVEL", "TRA"), ("INTER", "TYPE7")))) or (
                     len(words) >= 3 and words[1] in ("FUNCT", "BCS", "CLOAD") and words[2].isdigit())
@@ -430,6 +434,7 @@ class RadProvider:
     def _assignment_fields(self, part):
         assignments = self.session.part_assignments(part["id"])
         cards = self.session.list_cards()
+        assignable = {card["id"] for card in self.session.assignable_materials(part_id=part["id"])}
         fields = []
         for name, label, category in (("material", "Material", "Materials"),
                                       ("property", "Section", "Properties")):
@@ -441,8 +446,7 @@ class RadProvider:
                               (len(card["keyword"].split("/")) > 2 and
                                card["keyword"].upper().split("/")[2] in ("SHELL", "TYPE1", *TYPE14_PROPERTIES, "BEAM", "TYPE3", "TRUSS", "TYPE2"))]
             else:
-                candidates = [card for card in candidates if card["id"] == current_id or
-                              card["keyword"].upper().split("/")[2] in ("LAW1", "ELAST", "LAW36", "PLAS_TAB")]
+                candidates = [card for card in candidates if card["id"] == current_id or card["id"] in assignable]
             refs = tuple(self.ref_for_card(card) for card in candidates)
             current = next((ref for ref in refs if ref.object_id == current_id), None)
             fields.append(PropertySpec(
@@ -463,10 +467,16 @@ class RadProvider:
                 title = CREATE_OPERATIONS[key][0]
                 fields = (PropertySpec("name", "Name", "New " + key.split(".")[0], kind="text"),
                           PropertySpec("native_id", "ID (0 = automatic)", 0, kind="integer", minimum=0))
-                if key == "material.create":
+                if key in ("material.create", "material.law2.create"):
                     fields += (PropertySpec("density", "Density", 0.0, unit="input deck", minimum=0),
                                PropertySpec("young_modulus", "Young's modulus", 0.0, unit="input deck", minimum=0),
                                PropertySpec("poisson_ratio", "Poisson's ratio", 0.3, minimum=-1, maximum=0.5))
+                    if key == "material.law2.create":
+                        fields += (PropertySpec("family", "Material law", "LAW2", kind="choice",
+                                                choices=JOHNSON_COOK_MATERIALS),)
+                        fields += tuple(PropertySpec(field.name, field.label, field.default, unit=field.unit,
+                                                     minimum=0, maximum=field.maximum) for field in LAW2_FIELDS)
+                        description += " Enter a positive initial yield stress. The default coefficients disable rate dependence and self-heating."
                 elif key == "section.create":
                     fields += (PropertySpec("thickness", "Shell thickness", 0.0, unit="input deck", minimum=0),)
                 elif key == "solid_section.create":
@@ -520,7 +530,8 @@ class RadProvider:
                 fields = self._assignment_fields(card)
                 description = f"Apply both references to {card['title'] or card['keyword']} in one Undo step."
             if key in CREATE_OPERATIONS:
-                family = {"material.create": "/MAT/LAW1/0", "section.create": "/PROP/SHELL/0",
+                family = {"material.create": "/MAT/LAW1/0", "material.law2.create": "/MAT/LAW2/0",
+                          "section.create": "/PROP/SHELL/0",
                           "solid_section.create": "/PROP/SOLID/0", "velocity.create": "/INIVEL/TRA/0",
                           "load.create": "/CLOAD/0"}.get(key, "/UNSPECIFIED")
                 context = self.session._model_resource(None).unit_context()
@@ -549,6 +560,10 @@ class RadProvider:
                         "expected_document_id": request.document_id}
             if request.key in CREATE_OPERATIONS:
                 values = self._native_values({field.name: field for field in spec.fields}, values, request.units)
+                if request.key == "material.law2.create":
+                    family = values["family"]
+                    if not isinstance(family, str) or family.upper() not in JOHNSON_COOK_MATERIALS:
+                        raise PrepError("invalid_value", "Choose LAW2 or PLAS_JOHNS.")
                 native_id = values.pop("native_id")
                 if type(native_id) is not int or native_id < 0:
                     raise PrepError("invalid_value", "The native ID must be a nonnegative integer.", {"field": "native_id"})

@@ -150,7 +150,8 @@ def parser():
     edit.add_argument("--field", required=True)
     edit.add_argument("--value", required=True)
     edit.add_argument("--output", required=True)
-    model = commands.add_parser("model", help="Create, duplicate, delete or assign objects through the GUI's command API")
+    model = commands.add_parser("model", help="Create, duplicate, delete or assign objects through the modeling API",
+                                epilog="Use material.law2.create --describe for the Johnson-Cook material fields.")
     model.add_argument("path")
     from .application.rad_provider import MODEL_OPERATIONS
     model.add_argument("operation", choices=MODEL_OPERATIONS)

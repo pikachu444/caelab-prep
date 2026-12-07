@@ -10,7 +10,7 @@ from functools import partial
 
 from ..cae_core import PrepError
 from .includes import include_lookup, resolve_includes
-from .modeling import ELEMENT_ALIASES, native_identity
+from .modeling import ELEMENT_ALIASES, REFERENCE_FREE_MATERIALS, native_identity
 from .relations import element_group_members
 
 
@@ -23,7 +23,7 @@ ELEMENTS.update({alias: ELEMENTS[family] for alias, family in ELEMENT_ALIASES.it
 ELEMENT_NAMESPACE.update({alias: ELEMENT_NAMESPACE[family] for alias, family in ELEMENT_ALIASES.items()})
 GROUPS = {"GRNOD/NODE": "NODE", "GRBEAM/BEAM": "E:BEAM", "GRTRUS/TRUS": "E:TRUSS",
           "GRSHEL/SHEL": "E:SHELL", "GRQUAD/QUAD": "E:QUAD", "GRSH3N/SH3N": "E:SH3N", "GRBRIC/BRIC": "E:SOLID", "SURF/PART": "PART"}
-REFERENCE_FREE_PAIRS = {"MAT/LAW1", "MAT/ELAST", "PROP/BEAM", "PROP/TYPE3", "PROP/TRUSS", "PROP/TYPE2",
+REFERENCE_FREE_PAIRS = {*(f"MAT/{law}" for law in REFERENCE_FREE_MATERIALS), "PROP/BEAM", "PROP/TYPE3", "PROP/TRUSS", "PROP/TYPE2",
                         "PROP/SHELL", "PROP/TYPE1", "PROP/SOLID", "PROP/TYPE14", "SKEW/FIX"}
 PAIRS = REFERENCE_FREE_PAIRS | {"INIVEL/TRA", "INTER/TYPE7"} | set(GROUPS)
 

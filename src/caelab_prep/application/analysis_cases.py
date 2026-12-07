@@ -10,7 +10,7 @@ import math
 from uuid import UUID, uuid4, uuid5
 
 from ..cae_core import PrepError
-from ..radioss.modeling import ELEMENT_GROUP_PAIRS, TYPE14_PROPERTIES
+from ..radioss.modeling import ELEMENT_GROUP_PAIRS, STRUCTURAL_MATERIALS, TYPE14_PROPERTIES
 from .projection import mutable as mutable_projection
 
 
@@ -205,7 +205,7 @@ class AnalysisCaseCommands:
             neutral_roots = {"BEGIN", "END", "NODE", "BEAM", "TRUSS", "SHELL", "SH4N", "QUAD", "SH3N",
                              "TETRA", "TETRA4", "TETRA10", "BRICK", "PART", "FUNCT", "UNIT"}
             group_pairs = {("GRNOD", "NODE"), *ELEMENT_GROUP_PAIRS}
-            neutral_pairs = {("MAT", "LAW1"), ("MAT", "ELAST"), ("MAT", "LAW36"), ("MAT", "PLAS_TAB"),
+            neutral_pairs = {*(("MAT", law) for law in STRUCTURAL_MATERIALS),
                 ("PROP", "BEAM"), ("PROP", "TYPE3"), ("PROP", "TRUSS"), ("PROP", "TYPE2"), ("SKEW", "FIX"), ("PROP", "SHELL"), ("PROP", "TYPE1"),
                 *(("PROP", family) for family in TYPE14_PROPERTIES), ("SURF", "PART"), ("SURF", "SEG"), ("INTER", "TYPE2")}
             unsupported = []
