@@ -180,7 +180,11 @@ def _compile(spec, expected, folder, report):
         try:
             gmsh.initialize([], readConfigFiles=False, interruptible=False)
         except OSError as exc:
-            raise PrepError("dependency_error", f"Gmsh initialization failed. {_GMSH_RUNTIME_HINT} Details: {exc}") from exc
+            raise PrepError("dependency_error", f"Gmsh initialization failed. {_GMSH_RUNTIME_HINT} Details: {exc}",
+                            {"diagnostic": str(exc)}) from exc
+        except Exception as exc:
+            raise PrepError("sdk_error", f"Gmsh initialization failed. {_GMSH_RUNTIME_HINT} Details: {exc}",
+                            {"diagnostic": str(exc)}) from exc
         initialized = True
         gmsh.option.setNumber("General.Terminal", 0)
         gmsh.option.setNumber("General.NumThreads", 1)

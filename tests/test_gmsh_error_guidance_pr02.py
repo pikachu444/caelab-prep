@@ -166,8 +166,17 @@ def test_cli_inspect_reads_rad_with_gmsh_blocked(stub_gmsh):
     assert json.loads(result.stdout)["document_id"]
 
 
-@pytest.mark.parametrize("stub", [_MISSING, f"raise OSError({_LOAD_FAILURE!r})"], ids=["missing", "native-load"])
-def test_structured_mesh_worker_reports_startup_errors_with_guidance(stub_gmsh, tmp_path, stub):
+@pytest.mark.parametrize(
+    ("stub", "code", "problem", "diagnostic"),
+    [
+        (_MISSING, "dependency_error", None, _MISSING_DIAGNOSTIC),
+        (f"raise OSError({_LOAD_FAILURE!r})", "dependency_error", "shared library could not be loaded", _LOAD_FAILURE),
+        (_initialization_failure("OSError"), "dependency_error", "initialization failed", _INITIALIZE_FAILURE),
+        (_initialization_failure("Exception"), "sdk_error", "initialization failed", _INITIALIZE_FAILURE),
+    ],
+    ids=["missing", "native-load", "init-oserror", "init-exception"],
+)
+def test_structured_mesh_worker_reports_startup_errors_with_guidance(stub_gmsh, tmp_path, stub, code, problem, diagnostic):
     stub_gmsh(stub)
     recipe = {
         "mode": "hex",
@@ -187,10 +196,12 @@ def test_structured_mesh_worker_reports_startup_errors_with_guidance(stub_gmsh, 
     )
 
     assert result.returncode == 1
+    assert result.stderr == ""
     payload = json.loads(result.stdout)
     assert payload["ok"] is False
-    assert payload["error"]["code"] == "dependency_error"
-    if stub == _MISSING:
+    assert payload["error"]["code"] == code
+    assert payload["error"]["details"]["diagnostic"] == diagnostic
+    if problem is None:
         _assert_install_guidance(payload["error"]["message"])
     else:
-        _assert_runtime_guidance(payload["error"]["message"], "shared library could not be loaded", _LOAD_FAILURE)
+        _assert_runtime_guidance(payload["error"]["message"], problem, diagnostic)
