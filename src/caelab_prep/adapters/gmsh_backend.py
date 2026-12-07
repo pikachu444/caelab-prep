@@ -69,6 +69,37 @@ class BackendTimeoutError(GmshBackendError):
     pass
 
 
+_GMSH_RUNTIME_HINT = (
+    "Check that the Gmsh shared library and its runtime dependencies "
+    "(.dll, .so, or .dylib) are available to this Python environment."
+)
+
+
+def _import_gmsh():
+    try:
+        import gmsh
+    except OSError as exc:
+        raise DependencyError(
+            "dependency_error", f"Gmsh native shared library could not be loaded. {_GMSH_RUNTIME_HINT} Details: {exc}",
+            diagnostic=str(exc),
+        ) from exc
+    except Exception as exc:
+        if isinstance(exc, ModuleNotFoundError) and exc.name == "gmsh":
+            message = (
+                'The Gmsh Python package is missing. Run python -m pip install "gmsh==4.15.2" '
+                'in this Python environment, or python -m pip install -e ".[cad]" from the Prep source directory. '
+                'CAD meshing requires the Python package even if the Gmsh desktop application is installed.'
+            )
+        else:
+            message = f"Gmsh Python import failed: {exc}"
+        raise DependencyError("dependency_error", message, diagnostic=str(exc)) from exc
+    if not getattr(gmsh, "libpath", None):
+        raise DependencyError(
+            "dependency_error", f"Gmsh native shared library was not found. {_GMSH_RUNTIME_HINT}",
+        )
+    return gmsh
+
+
 _MM_COORDINATE_FORMATS = frozenset({".step", ".stp", ".iges", ".igs"})
 _DECLARED_COORDINATE_FORMATS = frozenset({".brep", ".brp", ".xao"})
 _FORMATS = _MM_COORDINATE_FORMATS | _DECLARED_COORDINATE_FORMATS

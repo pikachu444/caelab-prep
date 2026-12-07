@@ -3,7 +3,7 @@
 Example: python -m caelab_prep.adapters.gmsh_worker --source part.step
          --output-dir new-assets --mesh-size 2 --dimension 3
 
-Only this module imports Gmsh, and only while executing a job. See
+Gmsh is loaded lazily while executing a job. See
 ``gmsh_backend`` for the result schema and identity/units contract.
 """
 from __future__ import annotations
@@ -26,6 +26,25 @@ class WorkerFailure(RuntimeError):
         self.code = code
         self.details = details
         super().__init__(message)
+
+
+def _start_gmsh(*, version_required_for=None, read_config_files=False, load_error_code="sdk_error"):
+    from .gmsh_backend import DependencyError, _GMSH_RUNTIME_HINT, _import_gmsh
+
+    try:
+        gmsh = _import_gmsh()
+    except DependencyError as exc:
+        raise WorkerFailure(exc.code, str(exc), **exc.details) from exc
+    if version_required_for and getattr(gmsh, "__version__", None) != "4.15.2":
+        raise WorkerFailure("dependency_error", f"{version_required_for} requires the Gmsh 4.15.2 SDK")
+    try:
+        gmsh.initialize(readConfigFiles=read_config_files, interruptible=False)
+    except Exception as exc:
+        code = load_error_code if isinstance(exc, (AttributeError, OSError)) else "sdk_error"
+        raise WorkerFailure(
+            code, f"Gmsh initialization failed. {_GMSH_RUNTIME_HINT} Details: {exc}", diagnostic=str(exc),
+        ) from exc
+    return gmsh
 
 
 def _uuid(value):
@@ -505,19 +524,13 @@ def _generate_surface_volume(request):
         surface = load_closed_surface(source, length_unit=parameters["length_unit"])
     except Exception as exc:
         raise WorkerFailure(getattr(exc, "code", "invalid_surface"), str(exc), **getattr(exc, "details", {})) from exc
-    try:
-        import gmsh
-    except Exception as exc:
-        raise WorkerFailure("dependency_error", f"Gmsh SDK is unavailable: {exc}") from exc
-    if getattr(gmsh, "__version__", None) != "4.15.2" or not getattr(gmsh, "libpath", None):
-        raise WorkerFailure("dependency_error", "Surface volume generation requires the Gmsh 4.15.2 SDK")
+    gmsh = _start_gmsh(version_required_for="Surface volume generation")
     options = {"General.NumThreads": 1, "Mesh.MeshSizeMin": parameters["mesh_size"],
         "Mesh.MeshSizeMax": parameters["mesh_size"], "Mesh.ElementOrder": 1, "Mesh.Algorithm3D": 1,
         "Mesh.MeshOnlyEmpty": 1, "Mesh.Renumber": 0, "Mesh.Optimize": 1,
         "Mesh.OptimizeNetgen": 0, "Mesh.Smoothing": 0, "Mesh.HighOrderOptimize": 0,
         "Mesh.SecondOrderLinear": 1, "Mesh.SaveAll": 1, "Mesh.Binary": 0, "Mesh.MshFileVersion": 4.1}
     try:
-        gmsh.initialize(readConfigFiles=False, interruptible=False)
         gmsh.option.setNumber("General.Terminal", 1); gmsh.logger.start()
         for name, value in options.items(): gmsh.option.setNumber(name, value)
         gmsh.model.add("caelab-closed-tri-surface")
@@ -827,14 +840,8 @@ def _inspect_geometry(request):
     xao, metadata = out / "geometry.xao", out / "metadata.json"
     if xao.exists() or metadata.exists():
         raise WorkerFailure("invalid_request", "Inspection output assets already exist")
+    gmsh = _start_gmsh(version_required_for="Geometry inspection")
     try:
-        import gmsh
-    except Exception as exc:
-        raise WorkerFailure("dependency_error", f"Gmsh SDK is unavailable: {exc}") from exc
-    if getattr(gmsh, "__version__", None) != "4.15.2" or not getattr(gmsh, "libpath", None):
-        raise WorkerFailure("dependency_error", "Geometry inspection requires the Gmsh 4.15.2 SDK")
-    try:
-        gmsh.initialize(readConfigFiles=False, interruptible=False)
         gmsh.option.setNumber("General.Terminal", 1); gmsh.logger.start()
         gmsh.option.setNumber("General.NumThreads", 1)
         gmsh.option.setString("Geometry.OCCTargetUnit", "MM")
@@ -1030,17 +1037,8 @@ def generate(request):
     for name in ("geometry.xao", "mesh.msh", "metadata.json"):
         if (out / name).exists():
             raise WorkerFailure("invalid_request", f"Output asset already exists: {name}")
+    gmsh = _start_gmsh(read_config_files=True, load_error_code="dependency_error")
     try:
-        import gmsh
-    except Exception as exc:
-        raise WorkerFailure("dependency_error", f"Gmsh SDK or its native dependencies are unavailable: {exc}") from exc
-    if not getattr(gmsh, "libpath", None):
-        raise WorkerFailure("dependency_error", "Gmsh Python module is present but its native shared library was not found")
-    try:
-        try:
-            gmsh.initialize(interruptible=False)
-        except (AttributeError, OSError) as exc:
-            raise WorkerFailure("dependency_error", f"Gmsh native library cannot initialize: {exc}") from exc
         gmsh.option.setNumber("General.Terminal", 1)
         gmsh.logger.start()
         gmsh.option.setNumber("General.NumThreads", 1)

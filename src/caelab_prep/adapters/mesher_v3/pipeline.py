@@ -13,6 +13,8 @@ from threading import RLock
 
 from caelab_prep.cae_core.errors import PrepError
 
+from ..gmsh_backend import DependencyError, _GMSH_RUNTIME_HINT, _import_gmsh
+
 
 _sdk_lock = RLock()
 
@@ -87,7 +89,10 @@ def generate(step_path, output_dir, target_size, order, mode, solver_target, all
 
     _check_cancel()
 
-    import gmsh
+    try:
+        gmsh = _import_gmsh()
+    except DependencyError as exc:
+        raise PrepError(exc.code, str(exc), exc.details) from exc
     from .boundary_layer import fill_residual
     from .decompose import prepare_geometry
     from .native_export import TieSurface, create_result
@@ -102,9 +107,17 @@ def generate(step_path, output_dir, target_size, order, mode, solver_target, all
         raise FileExistsError(published)
     with _sdk_lock, TemporaryDirectory(dir=out, prefix=".mesher-") as temporary:
         staged = Path(temporary) / "candidate.msh"
-        if gmsh.isInitialized():
-            raise PrepError("gmsh_session_busy", "Generate a V3 mesh in a process with a free Gmsh session")
-        gmsh.initialize([], readConfigFiles=False, interruptible=False)
+        try:
+            if gmsh.isInitialized():
+                raise PrepError("gmsh_session_busy", "Generate a V3 mesh in a process with a free Gmsh session")
+            gmsh.initialize([], readConfigFiles=False, interruptible=False)
+        except PrepError:
+            raise
+        except Exception as exc:
+            raise PrepError(
+                "sdk_error", f"Gmsh initialization failed. {_GMSH_RUNTIME_HINT} Details: {exc}",
+                {"diagnostic": str(exc)},
+            ) from exc
         try:
             _configure(gmsh, target_size)
             model = gmsh.model
