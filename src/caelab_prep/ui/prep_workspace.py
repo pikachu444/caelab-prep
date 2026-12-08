@@ -87,6 +87,21 @@ _KO_PROPERTY_LABELS = {
     "Element members": "요소 멤버",
     "Target relationship": "대상 연결 상태",
     "Target mechanical fields": "대상 역학 필드",
+    "Name": "이름",
+    "ID (0 = automatic)": "고유 ID (0=자동)",
+    "Material law": "재료 키워드",
+    "Element formulation": "요소 정식화",
+    "Initial yield stress": "초기 항복 응력 (a)",
+    "Hardening coefficient": "경화 계수 (b)",
+    "Hardening exponent": "경화 지수 (n)",
+    "Plastic strain limit (0 uses solver default)": "소성 변형률 한계 (εp,max)",
+    "Stress limit (0 uses solver default)": "최대 응력 한계 (σmax0)",
+    "Strain-rate coefficient": "변형률 속도 계수 (c)",
+    "Reference strain rate": "기준 변형률 속도 (ε̇0)",
+    "Thermal softening exponent (0 uses solver default)": "열 연화 지수 (m)",
+    "Melting temperature (0 uses solver default)": "용융 온도 (Tmelt)",
+    "Volumetric heat capacity": "체적 열용량 (ρ·Cp)",
+    "Reference temperature (0 uses solver default)": "기준 온도 (Tr)",
 }
 
 _KO_UNIT_KEYS = {

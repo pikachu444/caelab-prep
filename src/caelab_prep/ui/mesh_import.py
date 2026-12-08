@@ -117,7 +117,7 @@ class ImportMeshDialog(QDialog):
             "Linear profile: triangle3 surfaces or tetra4 solids. Higher-order elements block adoption.")
 
     def _profile_changed(self):
-        self._profile_hint(); self._invalidate_candidate()
+        self._profile_hint(); self._invalidate_candidate(); self._references()
 
     def _invalidate_candidate(self):
         if self._task is not None: return
@@ -134,15 +134,31 @@ class ImportMeshDialog(QDialog):
         path = QFileDialog.getExistingDirectory(self, "Keep import assets", self.output.text())
         if path: self.output.setText(path); self._invalidate_candidate()
 
+    def _effective_element_kind(self) -> str | None:
+        if self.candidate is not None:
+            if any(getattr(cell, "kind", None) == "tetra10" for cell in self.candidate.cells):
+                return "tetra10"
+            return None
+        if self.element_profile.currentData() == "straight_tet10":
+            return "tetra10"
+        return None
+
     def _references(self):
+        prev_mat = self.material.currentData()
+        prev_sec = self.section.currentData()
         for box in (self.material, self.section): box.clear(); box.addItem("Select an object", None)
+        element_kind = self._effective_element_kind()
+        for card in self.session.assignable_materials(element_kind=element_kind):
+            label = f"{card['title'] or card['keyword']} [{card['keyword']}]"
+            self.material.addItem(label, card["id"])
+        allowed = ("SHELL", "TYPE1") if self.candidate and self.candidate.dimension == 2 else ("SOLID", "TYPE14")
         for card in self.session.list_cards():
             words = card["keyword"].upper().split("/")
             label = f"{card['title'] or card['keyword']} [{card['keyword']}]"
-            if len(words) > 3 and words[1] == "MAT" and words[2] in ("LAW1", "ELAST", "LAW36", "PLAS_TAB"):
-                self.material.addItem(label, card["id"])
-            allowed = ("SHELL", "TYPE1") if self.candidate and self.candidate.dimension == 2 else ("SOLID", "TYPE14")
             if len(words) > 3 and words[1] == "PROP" and words[2] in allowed: self.section.addItem(label, card["id"])
+        for box, prev in ((self.material, prev_mat), (self.section, prev_sec)):
+            if prev is not None and (idx := box.findData(prev)) >= 0:
+                box.setCurrentIndex(idx)
 
     def _running(self, running):
         for widget in (self.source, self.output, self.length, self.element_profile, self.inspect_button, self.material, self.section, *self.browse_buttons): widget.setEnabled(not running)

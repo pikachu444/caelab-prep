@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections import deque
+from collections import Counter, deque
 from copy import deepcopy
 import os
 from pathlib import Path, PurePosixPath
@@ -23,6 +23,7 @@ from ..radioss.deck import number
 from ..radioss.includes import disk_include_lookup, include_lookup, include_relative, resolve_includes
 from ..radioss.relations import element_group_members
 from ..radioss.modeling import (ELEMENT_ALIASES, ELEMENT_GROUP_FAMILIES, ELEMENT_GROUP_PAIRS, TYPE14_PROPERTIES, native_identity, integer, material_block, shell_block, copy_block,
+    ELASTIC_MATERIALS, JOHNSON_COOK_MATERIALS, REFERENCE_FREE_MATERIALS, STRUCTURAL_MATERIALS, johnson_cook_material_block, material_family,
     curve_points, curve_block, member_block, boundary_block, load_block, velocity_block, contact_block, title, real, solid_block, engine_input, condition_scalar_default, reject_default_zero)
 from .storage import write_container
 from .contracts import ObjectRef
@@ -249,12 +250,12 @@ class PrepSession(AnalysisCaseCommands, SourceModelCommands, ModelRelationComman
     @staticmethod
     def capabilities() -> dict:
         return {"save": True, "undo": True, "radioss_raw_preservation": True, "project_format": PROJECT_FORMAT,
-                "project_version": PROJECT_VERSION, "analysis_cases": ["BCS", "CLOAD", "INIVEL/TRA", "INTER/TYPE7"], "material_edit": ["LAW1/ELAST", "LAW36/PLAS_TAB"],
+                "project_version": PROJECT_VERSION, "analysis_cases": ["BCS", "CLOAD", "INIVEL/TRA", "INTER/TYPE7"], "material_edit": ["LAW1/ELAST", "LAW36/PLAS_TAB", "LAW2/PLAS_JOHNS"],
                 "constraint_edit": ["BCS"], "contact_edit": ["INTER/TYPE7 targets and friction", "INTER/TYPE24 friction"],
                 "curve_edit": ["FUNCT point values and row count"], "initial_velocity_edit": ["INIVEL/TRA"],
                 "shell_edit": ["PROP/SHELL thickness"],
-                "create_cards": ["MAT/LAW1", "PROP/SHELL", "PROP/SOLID", "SKEW/FIX", "FUNCT", "GRNOD/NODE", *ELEMENT_GROUP_FAMILIES, "SURF/PART", "BCS", "CLOAD", "INIVEL/TRA", "INTER/TYPE7"],
-                "copy_delete_cards": ["MAT/LAW1", "MAT/LAW36", "PROP/SHELL", "PROP/SOLID", "FUNCT", "GRNOD/NODE", *ELEMENT_GROUP_FAMILIES, "SURF/PART", "BCS", "CLOAD", "INIVEL/TRA", "INTER/TYPE7"],
+                "create_cards": ["MAT/LAW1", *(f"MAT/{law}" for law in JOHNSON_COOK_MATERIALS), "PROP/SHELL", "PROP/SOLID", "SKEW/FIX", "FUNCT", "GRNOD/NODE", *ELEMENT_GROUP_FAMILIES, "SURF/PART", "BCS", "CLOAD", "INIVEL/TRA", "INTER/TYPE7"],
+                "copy_delete_cards": ["MAT/LAW1", "MAT/LAW36", *(f"MAT/{law}" for law in JOHNSON_COOK_MATERIALS), "PROP/SHELL", "PROP/SOLID", "FUNCT", "GRNOD/NODE", *ELEMENT_GROUP_FAMILIES, "SURF/PART", "BCS", "CLOAD", "INIVEL/TRA", "INTER/TYPE7"],
                 "part_assignment": True, "new_document": True, "mesh_adoption": ["triangle3", "tetra4", "tetra10"],
                 "mesh_adoption_sources": {"cad_gmsh": ["triangle3", "tetra4"],
                     "standalone_msh": ["triangle3", "tetra4", "tetra10"], "structured_recipe": ["quad4", "hex8"]},
@@ -466,15 +467,44 @@ class PrepSession(AnalysisCaseCommands, SourceModelCommands, ModelRelationComman
                                          expected_revision=expected_revision, kind="structure")
         return self._model_result(resource, card_id, change)
 
-    def create_material(self, name, density, young_modulus, poisson_ratio, *, resource_id=None,
-                        native_id=None, expected_revision=None, expected_document_id=None):
-        """Create one linear isotropic LAW1 in the input deck's unit system."""
+    def create_material(self, name, density, young_modulus, poisson_ratio, *, family="LAW1",
+                        resource_id=None, native_id=None, expected_revision=None,
+                        expected_document_id=None, **coefficients):
+        """Create LAW1 or classical LAW2/PLAS_JOHNS with coefficients in the deck's units.
+
+        LAW2 requires a (yield stress). The optional b, n, eps_max, sig_max0,
+        c, eps0, m, tmelt, rho_cp and tr default to a rate-independent model
+        without self-heating, stress capping or strain-based deletion.
+        """
         with self._lock:
             self._check_model_edit(expected_revision, expected_document_id)
             resource = self._model_resource(resource_id)
             identifier = self._allocate_native_id("MAT", native_id)
-            text = material_block(identifier, name, density, young_modulus, poisson_ratio, newline=resource.newline)
+            family = family.upper() if isinstance(family, str) else None
+            if family in JOHNSON_COOK_MATERIALS:
+                text = johnson_cook_material_block(identifier, name, density, young_modulus, poisson_ratio,
+                                                    family, coefficients, newline=resource.newline)
+            elif family == "LAW1" and not coefficients:
+                text = material_block(identifier, name, density, young_modulus, poisson_ratio, newline=resource.newline)
+            else:
+                raise PrepError("invalid_value", "Choose LAW1, LAW2 or PLAS_JOHNS with the coefficients for that family.")
             return self._insert_model_card(resource, text, "Create material", expected_revision)
+
+    def assignable_materials(self, *, part_id=None, element_kind=None):
+        """List uniquely referenceable material cards for a PART or mesh element kind."""
+        with self._lock:
+            kinds: set[str] = set()
+            if part_id is not None:
+                _, _, refs = self._part_native_references(part_id)
+                self._ensure_projection()
+                kinds.update(self._projection_index["part_element_kinds"].get(refs["native_part_id"], ()))
+            if element_kind is not None:
+                kinds.add(element_kind)
+            allowed = ELASTIC_MATERIALS if "tetra10" in kinds else STRUCTURAL_MATERIALS
+            materials = [card for card in self.list_cards() if card["category"] == "Materials"]
+            counts = Counter(native_identity(card["keyword"]) for card in materials)
+            return [card for card in materials if material_family(card["keyword"]) in allowed
+                    and (identity := native_identity(card["keyword"])) and identity[1] > 0 and counts[identity] == 1]
 
     def create_shell_property(self, name, thickness, *, resource_id=None, native_id=None,
                               expected_revision=None, expected_document_id=None):
@@ -671,8 +701,9 @@ class PrepSession(AnalysisCaseCommands, SourceModelCommands, ModelRelationComman
                 raise PrepError("unit_mismatch", "Candidate and document length units must match exactly; coordinate conversion is not implicit.",
                                 {"document_units": units, "candidate_length_unit": native_mesh.length_unit})
             _, material_card, material = self._unique_card(material_id, "MAT")
-            if material_card.keyword.upper().split("/")[2] not in ("LAW1", "ELAST", "LAW36", "PLAS_TAB"):
-                raise PrepError("unsupported_operation", "Mesh adoption supports LAW1/LAW36 material families.")
+            law = material_family(material_card.keyword)
+            if law not in STRUCTURAL_MATERIALS:
+                raise PrepError("unsupported_operation", "Mesh adoption supports LAW1, LAW2 and LAW36 material families.")
             property_owner, property_card, prop = self._unique_card(property_id, "PROP")
             prop_family = property_card.keyword.upper().split("/")[2]
             allowed = {"SHELL", "TYPE1"} if native_mesh.dimension == 2 else {"SOLID", "TYPE14"}
@@ -698,7 +729,7 @@ class PrepSession(AnalysisCaseCommands, SourceModelCommands, ModelRelationComman
                         raise PrepError("incompatible_property", "Tet10 requires a separate PART from other solid families.")
             tetra10 = bool(native_mesh.elements) and all(cell.kind == "tetra10" for cell in native_mesh.elements)
             if tetra10 or (mesher_v3 and has_tet10):
-                if (not mesher_v3 and native_mesh.source_kind != "standalone_msh") or material_card.keyword.upper().split("/")[2] not in ("LAW1", "ELAST"):
+                if (not mesher_v3 and native_mesh.source_kind != "standalone_msh") or law not in ELASTIC_MATERIALS:
                     raise PrepError("unsupported_operation", "Prepared straight Tet10 adoption requires explicit standalone MSH and LAW1.")
                 try:
                     row = property_owner.render().decode("latin1").splitlines()[property_card.data[1]]
@@ -1534,8 +1565,8 @@ class PrepSession(AnalysisCaseCommands, SourceModelCommands, ModelRelationComman
     @staticmethod
     def _supported_model_card(card):
         words = card.keyword.upper().split("/")
-        return len(words) >= 4 and ((words[1] == "MAT" and words[2] in ("LAW1", "ELAST", "LAW36", "PLAS_TAB"))
-                                  or (words[1] == "PROP" and words[2] in ("SHELL", "TYPE1", "SOLID", "TYPE14"))) or (
+        return material_family(card.keyword) in STRUCTURAL_MATERIALS or (
+                len(words) >= 4 and words[1] == "PROP" and words[2] in ("SHELL", "TYPE1", "SOLID", "TYPE14")) or (
                 words[1] in ("FUNCT", "BCS", "CLOAD") or tuple(words[1:3]) in
                 (("GRNOD", "NODE"), *ELEMENT_GROUP_PAIRS,
                  ("SURF", "PART"), ("INIVEL", "TRA"), ("INTER", "TYPE7")))
@@ -1590,7 +1621,8 @@ class PrepSession(AnalysisCaseCommands, SourceModelCommands, ModelRelationComman
         dependents, unverified = [], []
         independent = {"BEGIN", "END", "NODE", "SHELL", "QUAD", "SH3N", "BRICK", "TETRA4", "TETRA",
                        "BEAM", "TRUSS", "FUNCT", "UNIT"}
-        independent_pairs = {("MAT", "LAW1"), ("MAT", "ELAST"), ("PROP", "SHELL"), ("PROP", "TYPE1"), ("PROP", "SOLID"), ("PROP", "TYPE14")}
+        independent_pairs = {*(("MAT", law) for law in REFERENCE_FREE_MATERIALS),
+                             ("PROP", "SHELL"), ("PROP", "TYPE1"), ("PROP", "SOLID"), ("PROP", "TYPE14")}
         rendered_by_resource = {}
         for item in self.list_cards():
             words = item["keyword"].upper().split("/")
@@ -1673,10 +1705,10 @@ class PrepSession(AnalysisCaseCommands, SourceModelCommands, ModelRelationComman
         if "tetra10" in part_kinds and part_kinds != {"tetra10"}:
             raise PrepError("incompatible_property", "Tet10 requires a separate PART from other solid families.")
         if material is not None:
-            law = material.keyword.upper().split("/")[2]
-            if material_changed and law not in ("LAW1", "ELAST", "LAW36", "PLAS_TAB"):
-                raise PrepError("unsupported_operation", "Assignment supports LAW1/LAW36 material families only.")
-            if "tetra10" in part_kinds and law not in ("LAW1", "ELAST"):
+            law = material_family(material.keyword)
+            if material_changed and law not in STRUCTURAL_MATERIALS:
+                raise PrepError("unsupported_operation", "Assignment supports LAW1, LAW2 and LAW36 material families.")
+            if "tetra10" in part_kinds and law not in ELASTIC_MATERIALS:
                 raise PrepError("unsupported_operation", "The prepared Tet10 profile supports LAW1 material only.")
         if property_card is None:
             return

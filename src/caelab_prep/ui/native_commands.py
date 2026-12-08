@@ -6,7 +6,7 @@ def command_groups(host):
     return {
         "Document": (host.open_rad_action, host.open_project_action, host.save_action, host.export_action),
         "History": (host.undo_action, host.redo_action),
-        "Material": (host.edit_properties_action, model["material.create"]),
+        "Material": (host.edit_properties_action, model["material.create"], model["material.law2.create"]),
         "Section": (model["section.create"], model["solid_section.create"]),
         "Object": (model["object.edit"], model["object.copy"], model["object.delete"]),
         "Assignment": (model["part.assign"],),

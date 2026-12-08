@@ -1,12 +1,14 @@
 """Small native writers for supported modelling commands; no example-deck dependency.
 
-Formats: Altair Radioss 2024 /MAT/LAW1, /PROP/TYPE1 and /PART reference pages.
+Formats: Altair Radioss 2024 /MAT/LAW1, /MAT/LAW2, /PROP/TYPE1 and /PART reference pages.
 https://2024.help.altair.com/2024/hwsolvers/rad/topics/solvers/rad/mat_law1_elast_starter_r.htm
+https://help.altair.com/hwsolvers/rad/topics/solvers/rad/mat_law2_plas_johns_starter_r.htm
 https://2024.help.altair.com/2024/hwsolvers/rad/topics/solvers/rad/prop_type1_shell_starter_r.htm
 https://2024.help.altair.com/2024/hwsolvers/rad/topics/solvers/rad/part_starter_r.htm
 """
 import math
 import re
+from typing import NamedTuple
 
 from ..cae_core.errors import PrepError
 
@@ -15,6 +17,46 @@ ELEMENT_ALIASES = {"SH4N": "SHELL", "TETRA": "TETRA4"}
 TYPE14_PROPERTIES = ("SOLID", "TYPE14", "FLUID", "P14_SOLID")
 ELEMENT_GROUP_FAMILIES = ("GRSH3N/SH3N", "GRSHEL/SHEL", "GRQUAD/QUAD", "GRBRIC/BRIC", "GRBEAM/BEAM", "GRTRUS/TRUS")
 ELEMENT_GROUP_PAIRS = tuple(tuple(family.split("/")) for family in ELEMENT_GROUP_FAMILIES)
+
+ELASTIC_MATERIALS = ("LAW1", "ELAST")
+JOHNSON_COOK_MATERIALS = ("LAW2", "PLAS_JOHNS")
+REFERENCE_FREE_MATERIALS = (*ELASTIC_MATERIALS, *JOHNSON_COOK_MATERIALS)
+STRUCTURAL_MATERIALS = (*REFERENCE_FREE_MATERIALS, "LAW36", "PLAS_TAB")
+
+
+def material_family(keyword):
+    words = keyword.strip().upper().split("/")
+    if (len(words) in (4, 5) and words[1] == "MAT" and words[3].isdigit()
+            and (len(words) == 4 or words[4].isdigit())):
+        return words[2]
+    return None
+
+
+class Law2Field(NamedTuple):
+    name: str
+    label: str
+    row: int
+    start: int
+    default: float
+    unit: str
+    maximum: float | None = None
+
+
+# Native rows after the title, with row numbering shared by DeckResource.
+LAW2_FIELDS = (
+    Law2Field("a", "Initial yield stress", 3, 0, 0., "input deck"),
+    Law2Field("b", "Hardening coefficient", 3, 20, 0., "input deck"),
+    Law2Field("n", "Hardening exponent", 3, 40, 1., "", 1.),
+    Law2Field("eps_max", "Plastic strain limit (0 uses solver default)", 3, 60, 0., ""),
+    Law2Field("sig_max0", "Stress limit (0 uses solver default)", 3, 80, 0., "input deck"),
+    Law2Field("c", "Strain-rate coefficient", 4, 0, 0., ""),
+    Law2Field("eps0", "Reference strain rate", 4, 20, 0., "input deck"),
+    Law2Field("m", "Thermal softening exponent (0 uses solver default)", 5, 0, 0., ""),
+    Law2Field("tmelt", "Melting temperature (0 uses solver default)", 5, 20, 0., "K"),
+    Law2Field("rho_cp", "Volumetric heat capacity", 5, 40, 0., "input deck"),
+    Law2Field("tr", "Reference temperature (0 uses solver default)", 5, 60, 0., "K"),
+)
+LAW2_FIELD_UNITS = {field.name: field.unit for field in LAW2_FIELDS}
 
 
 def native_identity(keyword):
@@ -69,6 +111,38 @@ def material_block(identifier, name, density, young_modulus, poisson_ratio, *, n
     integer(identifier)
     return newline.join((f"/MAT/LAW1/{identifier}", title(name), real(density, positive=True),
                          real(young_modulus, positive=True) + real(poisson_ratio, poisson=True), ""))
+
+
+def validate_law2_coupling(values, changed):
+    if changed & {"c", "eps0"} and values.get("c", 0) != 0 and values.get("eps0", 0) <= 0:
+        raise PrepError("invalid_value", "Set a positive reference strain rate when rate dependence is enabled.",
+                        {"field": "eps0"})
+    if changed & {"tmelt", "tr"} and (tmelt := values.get("tmelt", 0)) and tmelt <= (values.get("tr", 0) or 300):
+        raise PrepError("invalid_value", "Melting temperature must exceed the reference temperature.",
+                        {"field": "tmelt"})
+
+
+def johnson_cook_material_block(identifier, name, density, young_modulus, poisson_ratio,
+                               family, coefficients, *, newline="\n"):
+    """Write classical LAW2 (Iflag=0). Coefficient units follow the input deck; temperatures use K."""
+    integer(identifier)
+    if coefficients.keys() - LAW2_FIELD_UNITS.keys():
+        raise PrepError("invalid_value", "Unknown Johnson-Cook material coefficient.")
+    values = {}
+    rows = {3: [], 4: [], 5: []}
+    for field in LAW2_FIELDS:
+        slot = real(coefficients.get(field.name, field.default), positive=field.name == "a")
+        value = values[field.name] = float(slot)
+        if value < 0 or (field.maximum is not None and value > field.maximum):
+            raise PrepError("invalid_value", "Johnson-Cook coefficient is outside its supported range.",
+                            {"field": field.name})
+        rows[field.row].append(slot)
+    validate_law2_coupling(values, values.keys())
+    # flagVP=1 uses the native filtered plastic strain rate when c is active.
+    elastic = real(young_modulus, positive=True) + real(poisson_ratio, poisson=True) + f"{0:10d}{1:10d}"
+    rate = "".join(rows[4]) + f"{0:10d}{0:10d}" + real(0) * 2
+    return newline.join((f"/MAT/{family}/{identifier}", title(name), real(density, positive=True), elastic,
+                         "".join(rows[3]), rate, "".join(rows[5]), ""))
 
 
 def shell_block(identifier, name, thickness, *, newline="\n"):

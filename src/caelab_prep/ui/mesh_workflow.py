@@ -1923,6 +1923,7 @@ class MeshCandidateDialog(QDialog):
                         )
         if self.candidate is None:
             self.summary.setText("후보 없음. 생성 자체는 모델을 변경하지 않습니다." if ko else "No candidate. Generation does not change the model.")
+            self._fill_references()
         else:
             self.present_candidate(self.candidate)
         self._source_controls()
@@ -2312,6 +2313,8 @@ class MeshCandidateDialog(QDialog):
             self.local_entity.blockSignals(False)
         if self.viewport:
             self.viewport.set_mesh({"points": [], "node_ids": [], "cells": []})
+        if not self._presenting:
+            self._fill_references()
         self._running(False)
 
     def _clear_divisions(self):
@@ -2467,19 +2470,43 @@ class MeshCandidateDialog(QDialog):
         else:
             self.error.setText(str(error))
 
+    def _candidate_element_kind(self) -> str | None:
+        if self.candidate is not None:
+            native = _unwrap_native_mesh(self.candidate)
+            if native is not None and any(
+                getattr(cell, "element_type", None) == 11 or getattr(cell, "kind", None) == "tetra10"
+                for cell in getattr(native, "elements", ())
+            ):
+                return "tetra10"
+            if any(
+                getattr(cell, "kind", None) == "tetra10" or getattr(cell, "element_type", None) == 11
+                for cell in getattr(self.candidate, "cells", ())
+            ):
+                return "tetra10"
+            return None
+        if self._v3() and int(self.v3_order.currentData() or 1) == 2:
+            return "tetra10"
+        return None
+
     def _fill_references(self):
+        prev_mat = self.material.currentData()
+        prev_sec = self.section.currentData()
         placeholder = "객체 선택" if self._ko() else "Select an object"
         for box in (self.material, self.section):
+            box.blockSignals(True)
             box.clear()
             box.addItem(placeholder, None)
+        self.replace.blockSignals(True)
         self.replace.clear()
+        element_kind = self._candidate_element_kind()
+        for card in self.session.assignable_materials(element_kind=element_kind):
+            label = f"{card['title'] or card['keyword']}  [{card['keyword']}]"
+            self.material.addItem(label, card["id"])
         cand_dim = getattr(self.candidate, "dimension", None)
+        allowed = ("SHELL", "TYPE1") if cand_dim == 2 else ("SOLID", "TYPE14") if cand_dim else ("SHELL", "TYPE1", "SOLID", "TYPE14")
         for card in self.session.list_cards():
             words = card["keyword"].upper().split("/")
             label = f"{card['title'] or card['keyword']}  [{card['keyword']}]"
-            if len(words) >= 4 and words[1] == "MAT" and words[2] in ("LAW1", "ELAST", "LAW36", "PLAS_TAB"):
-                self.material.addItem(label, card["id"])
-            allowed = ("SHELL", "TYPE1") if cand_dim == 2 else ("SOLID", "TYPE14") if cand_dim else ("SHELL", "TYPE1", "SOLID", "TYPE14")
             if len(words) >= 4 and words[1] == "PROP" and words[2] in allowed:
                 self.section.addItem(label, card["id"])
             if len(words) >= 3 and words[1] == "PART":
@@ -2488,6 +2515,11 @@ class MeshCandidateDialog(QDialog):
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                 item.setCheckState(Qt.CheckState.Unchecked)
                 self.replace.addItem(item)
+        for box, prev in ((self.material, prev_mat), (self.section, prev_sec)):
+            if prev is not None and (idx := box.findData(prev)) >= 0:
+                box.setCurrentIndex(idx)
+            box.blockSignals(False)
+        self.replace.blockSignals(False)
 
     def browse_source(self):
         if self._structured():
