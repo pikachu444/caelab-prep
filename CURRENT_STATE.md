@@ -7,7 +7,7 @@
 ## Wave 2 `PR-01` Johnson–Cook 재료 채택 및 생성 — 2026-12-07
 
 - [#88](https://github.com/pikachu444/caelab-prep/issues/88), 기준 `ae8ad0c`, G1/T2·G3/T5/T6. `PrepSession.assignable_materials(part_id=..., element_kind=...)`는 문서에서 고유한 LAW1/ELAST, LAW2/PLAS_JOHNS, LAW36/PLAS_TAB 카드를 제공합니다. 같은 재료 계열이 채택과 PART 할당에 적용됩니다. 준비된 Tet10 프로필은 LAW1/ELAST를 사용합니다.
-- `PrepSession.create_material(..., family="LAW2", a=..., b=..., n=...)` 및 CLI `model PATH material.law2.create --describe`에서 LAW2와 PLAS_JOHNS를 지원합니다. 고전형 `Iflag=0`으로 작성하며 계수는 입력 덱 단위, 온도는 K입니다. 기존 카드의 단위 ID와 입력하지 않은 행은 보존됩니다. GUI 연결은 후속입니다.
+- `PrepSession.create_material(..., family="LAW2", a=..., b=..., n=...)` 및 CLI `model PATH material.law2.create --describe`에서 LAW2와 PLAS_JOHNS를 지원합니다. 고전형 `Iflag=0`으로 작성하며 계수는 입력 덱 단위, 온도는 K입니다. 기존 카드의 단위 ID와 입력하지 않은 행은 보존됩니다. GUI(`src/caelab_prep/ui/mesh_import.py`, `mesh_workflow.py`, `modeling.py`, `native_commands.py`, `prep_workspace.py`, `main_window.py`)에서도 `assignable_materials()` 기반 메시 채택·PART 할당 피커 및 `Johnson-Cook 소성 재료 생성 (LAW2)` 모델 전환/생성 다이얼로그를 연결하고 [PR-01 UI 테스트](tests/test_pr01_material_law2_ui.py)를 `qt-document` 잡에 등록했습니다.
 - Windows OpenCourant `latest-20261011`에서 5 PART 덱에 각각 셸과 솔리드를 여섯 번째 PART로 채택하고 새 재료를 할당한 Starter/Engine 덱을 실행했습니다. 두 Starter 모두 오류·경고 0, 두 Engine 모두 25 cycle 정상 종료입니다. Workbench의 실제 3,456요소 crash assembly에 셸을 채택한 3,457요소 덱도 Starter 오류·경고 0, Engine 264 cycle 정상 종료를 확인했습니다.
 - 재현 입력·검사는 [PR-01 테스트](tests/test_pr01_material_law2_adoption.py)에 있고 `document`와 `solver-smoke`에 등록했습니다. Windows Python 3.12에서 요청 스위트와 추가 영향 범위 483건이 모두 통과했습니다. 솔버 CI는 입력·로그를 `solver-generation-evidence`에 보관합니다. 이 변경은 N11의 채택·재료·파일 연결 근거이며 7/16/3 집계는 그대로입니다.
 

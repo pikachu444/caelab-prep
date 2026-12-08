@@ -1,11 +1,31 @@
 """Provider-backed operation editing and transient display state shared by views."""
 from weakref import WeakKeyDictionary
 from dataclasses import replace
-from PySide6.QtCore import QObject, Signal, Qt
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtCore import QObject, QSignalBlocker, Signal, Qt
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from ..application.contracts import OperationRequest
 from .widgets import PropertyEditor
+from .widgets._editing import restore_editor_raw_value
+
+
+_MATERIAL_OPERATION_KEYS = ("material.create", "material.law2.create")
+
+_KO_OPERATION_TITLES = {
+    "material.create": "탄성 재료 생성 (LAW1)",
+    "material.law2.create": "Johnson–Cook 소성 재료 생성 (LAW2)",
+    "section.create": "셸 단면 속성 생성",
+    "solid_section.create": "솔리드 단면 속성 생성",
+    "part.assign": "파트 재료 및 단면 할당",
+}
+
+_KO_OPERATION_DESCRIPTIONS = {
+    "material.create": "입력 덱 단위계는 그대로 유지되며, 검증된 표시 단위는 생성(Apply) 시 원 단위로 환산됩니다.",
+    "material.law2.create": (
+        "입력 덱 단위계를 유지하며 고전 Johnson–Cook 등방 경화 소성 재료(/MAT/LAW2 또는 /MAT/PLAS_JOHNS)를 생성합니다. "
+        "양(+)의 초기 항복 응력(a)을 입력하세요 (기본 계수는 변형률 속도 및 열 연화 비활성)."
+    ),
+}
 
 
 class DisplayState(QObject):
@@ -44,12 +64,25 @@ class OperationPanel(QWidget):
     applyRequested = Signal()
     cancelRequested = Signal()
     membershipReviewRequested = Signal()
+    materialModelSelected = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("modelOperationPanel")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        self.material_model_row = QWidget(self)
+        model_row_layout = QHBoxLayout(self.material_model_row)
+        model_row_layout.setContentsMargins(8, 6, 8, 2)
+        model_row_layout.setSpacing(6)
+        self.material_model_label = QLabel("Material model")
+        self.material_model_selector = QComboBox()
+        self.material_model_selector.setAccessibleName("Material constitutive model")
+        self.material_model_label.setBuddy(self.material_model_selector)
+        model_row_layout.addWidget(self.material_model_label)
+        model_row_layout.addWidget(self.material_model_selector, 1)
+        self.material_model_row.hide()
+        layout.addWidget(self.material_model_row)
         self.description = QLabel()
         self.description.setWordWrap(True)
         self.description.setContentsMargins(8, 5, 8, 5)
@@ -78,17 +111,79 @@ class OperationPanel(QWidget):
         self.apply_button.clicked.connect(self.applyRequested)
         self.cancel_button.clicked.connect(self.cancelRequested)
         self.preview_button.clicked.connect(self.membershipReviewRequested)
+        self.material_model_selector.currentIndexChanged.connect(self._on_material_model_changed)
 
-    def present(self, spec, presentation, *, membership_preview=False):
+    def _on_material_model_changed(self, index: int) -> None:
+        key = self.material_model_selector.itemData(index)
+        if isinstance(key, str) and key in _MATERIAL_OPERATION_KEYS:
+            self.materialModelSelected.emit(key)
+
+    def present(self, spec, presentation, *, membership_preview=False, ko: bool = False):
+        is_mat_create = spec.key in _MATERIAL_OPERATION_KEYS
+        self.material_model_row.setVisible(is_mat_create)
+        if is_mat_create:
+            with QSignalBlocker(self.material_model_selector):
+                self.material_model_selector.clear()
+                self.material_model_label.setText("재료 구성 모델" if ko else "Material model")
+                self.material_model_selector.addItem(
+                    "등방 선형 탄성 (/MAT/LAW1)" if ko else "Isotropic linear elastic (/MAT/LAW1)",
+                    "material.create",
+                )
+                self.material_model_selector.addItem(
+                    "Johnson–Cook 소성 (/MAT/LAW2 · /MAT/PLAS_JOHNS)"
+                    if ko
+                    else "Johnson–Cook plasticity (/MAT/LAW2 · /MAT/PLAS_JOHNS)",
+                    "material.law2.create",
+                )
+                idx = self.material_model_selector.findData(spec.key)
+                if idx >= 0:
+                    self.material_model_selector.setCurrentIndex(idx)
+
+        display_fields = []
+        for field in spec.fields:
+            item = field
+            if spec.key == "material.law2.create" and item.name == "family" and item.choices == ("LAW2", "PLAS_JOHNS"):
+                labels = (
+                    ("/MAT/LAW2 (고전 Johnson–Cook)", "/MAT/PLAS_JOHNS (별칭 키워드)")
+                    if ko
+                    else ("/MAT/LAW2 (Johnson–Cook)", "/MAT/PLAS_JOHNS (Keyword alias)")
+                )
+                item = replace(item, choice_labels=labels)
+            if ko:
+                from .prep_workspace import _localize_property_spec_ko
+                item = _localize_property_spec_ko(item)
+            display_fields.append(item)
+
+        title = _KO_OPERATION_TITLES.get(spec.key, spec.title) if ko else spec.title
+        desc = _KO_OPERATION_DESCRIPTIONS.get(spec.key, spec.description) if ko else spec.description
         self.editor.set_presentation(presentation)
-        self.editor.set_fields(spec.fields, title=spec.title)
-        self.description.setText(spec.description)
-        self.description.setVisible(bool(spec.description))
+        self.editor.set_fields(tuple(display_fields), title=title)
+        if ko:
+            if self.editor.edit_state.text() == "Values":
+                self.editor.edit_state.setText("입력 값")
+            col_count = self.editor._header_model.columnCount()
+            if col_count == 2:
+                self.editor._header_model.setHorizontalHeaderLabels(["이름", "값"])
+            elif col_count == 3:
+                self.editor._header_model.setHorizontalHeaderLabels(["이름", "값", "단위"])
+        self.description.setText(desc)
+        self.description.setVisible(bool(desc))
         self.error.clear()
         self.error.hide()
         self.preview_button.setVisible(membership_preview)
-        self.apply_button.setText("Delete" if spec.destructive else
-                                  "Create" if spec.key.endswith(".create") or spec.key == "object.copy" else "Apply")
+        if ko:
+            self.preview_button.setText("변경 미리보기…")
+            self.cancel_button.setText("취소")
+            self.apply_button.setText(
+                "삭제" if spec.destructive
+                else "생성" if spec.key.endswith(".create") or spec.key == "object.copy"
+                else "적용"
+            )
+        else:
+            self.preview_button.setText("Preview change…")
+            self.cancel_button.setText("Cancel")
+            self.apply_button.setText("Delete" if spec.destructive else
+                                      "Create" if spec.key.endswith(".create") or spec.key == "object.copy" else "Apply")
 
     def fail(self, message):
         self.error.setText(message)
@@ -100,6 +195,7 @@ class ModelingActions(QObject):
 
     COMMANDS = (
         ("material.create", "New material…", "material"),
+        ("material.law2.create", "New Johnson-Cook material…", "material"),
         ("section.create", "New shell section…", "section"),
         ("solid_section.create", "New solid section…", "section"),
         ("coordinate_system.create", "New fixed coordinate system…", "vector"),
@@ -129,7 +225,9 @@ class ModelingActions(QObject):
         for key, label, glyph in self.COMMANDS:
             self.actions[key] = host._action(glyph, label, lambda checked=False, k=key: self.begin(k),
                                              action_id=key)
-            self.actions[key].setIconText({"material.create": "New material", "section.create": "Shell section",
+            self.actions[key].setIconText({"material.create": "New material",
+                                           "material.law2.create": "Johnson-Cook",
+                                           "section.create": "Shell section",
                                            "solid_section.create": "Solid section",
                                            "coordinate_system.create": "Coordinates",
                                            "object.copy": "Copy", "object.delete": "Delete", "object.edit": "Edit",
@@ -140,6 +238,10 @@ class ModelingActions(QObject):
         self.panel.applyRequested.connect(self.commit)
         self.panel.cancelRequested.connect(self.cancel)
         self.panel.membershipReviewRequested.connect(self.preview_membership)
+        self.panel.materialModelSelected.connect(self._switch_material_operation)
+
+    def _ko(self) -> bool:
+        return getattr(self.host, "ui_language", "en") == "ko"
 
     @property
     def active(self):
@@ -176,12 +278,63 @@ class ModelingActions(QObject):
         self.spec = spec
         membership_preview = (callable(getattr(h, "_review_membership", None)) and spec.key == "object.edit"
                               and any(field.name in ("node_ids", "element_refs") for field in spec.fields))
-        self.panel.present(spec, h.property_editor.presentation, membership_preview=membership_preview)
+        self.panel.present(spec, h.property_editor.presentation, membership_preview=membership_preview, ko=self._ko())
         self._bind_context_choices()
         self.stack.setCurrentWidget(self.panel)
         self._show()
         self.refresh()
         return True
+
+    def _switch_material_operation(self, new_key: str) -> None:
+        if not self.active or self.host._busy or self.spec.key == new_key:
+            return
+        if self.spec.key not in _MATERIAL_OPERATION_KEYS or new_key not in _MATERIAL_OPERATION_KEYS:
+            return
+        prev_raw = self.panel.editor.raw_values()
+        prev_units = self.panel.editor.units()
+        try:
+            spec = self.host.provider.operation_spec(new_key, None)
+        except Exception as exc:
+            self.panel.fail(str(getattr(exc, "message", exc)))
+            return
+        self.spec = spec
+        self.panel.present(spec, self.host.property_editor.presentation, ko=self._ko())
+        for fname in ("name", "native_id", "density", "young_modulus", "poisson_ratio"):
+            if fname in prev_units and fname in self.panel.editor.unit_selectors:
+                sel = self.panel.editor.unit_selectors[fname]
+                if sel.findText(prev_units[fname]) >= 0:
+                    with QSignalBlocker(sel):
+                        sel.setCurrentText(prev_units[fname])
+            if fname in prev_raw and fname in self.panel.editor.editors:
+                restore_editor_raw_value(self.panel.editor.editors[fname], prev_raw[fname])
+        self._bind_context_choices()
+        self._show()
+
+    def retranslate(self) -> None:
+        if not self.active:
+            return
+        prev_raw = self.panel.editor.raw_values()
+        prev_units = self.panel.editor.units()
+        membership_preview = (
+            callable(getattr(self.host, "_review_membership", None))
+            and self.spec.key == "object.edit"
+            and any(field.name in ("node_ids", "element_refs") for field in self.spec.fields)
+        )
+        self.panel.present(
+            self.spec,
+            self.host.property_editor.presentation,
+            membership_preview=membership_preview,
+            ko=self._ko(),
+        )
+        for fname, unit in prev_units.items():
+            sel = self.panel.editor.unit_selectors.get(fname)
+            if sel is not None and sel.findText(unit) >= 0:
+                with QSignalBlocker(sel):
+                    sel.setCurrentText(unit)
+        for fname, raw_val in prev_raw.items():
+            if fname in self.panel.editor.editors:
+                restore_editor_raw_value(self.panel.editor.editors[fname], raw_val)
+        self._bind_context_choices()
 
     def _bind_context_choices(self):
         for field in self.spec.fields:
@@ -209,17 +362,20 @@ class ModelingActions(QObject):
             bindings = h.reference_bindings
             if bindings.dialog_buttons is not None:
                 bindings.dialog_buttons.hide()
-            dialog.setWindowTitle(self.spec.title + " — CAELab Prep")
+            title = _KO_OPERATION_TITLES.get(self.spec.key, self.spec.title) if self._ko() else self.spec.title
+            dialog.setWindowTitle(title + " — CAELab Prep")
             dialog.open()
         else:
             h.properties_dock.show()
             h.properties_dock.raise_()
             adjacent = getattr(getattr(h, "reference_adapter", None), "docks", None)
-            if self._dock_sizes is None and not (adjacent and adjacent.adjacent):
-                self._dock_sizes = (h.model_dock.height(), h.properties_dock.height())
+            if not (adjacent and adjacent.adjacent):
+                if self._dock_sizes is None:
+                    self._dock_sizes = (h.model_dock.height(), h.properties_dock.height())
                 total = sum(self._dock_sizes)
+                desired = 520 if self.spec.key == "material.law2.create" else 390
                 h.resizeDocks([h.model_dock, h.properties_dock],
-                              [max(90, total - 390), min(390, max(290, total - 90))], Qt.Orientation.Vertical)
+                              [max(90, total - desired), min(desired, max(290, total - 90))], Qt.Orientation.Vertical)
 
     def finish(self):
         """File/navigation actions cannot implicitly create or delete an object."""

@@ -80,6 +80,7 @@ _KO_ACTION_LABELS = {
 
 _KO_MODELING_LABELS = {
     "material.create": "재료 생성…",
+    "material.law2.create": "Johnson–Cook 소성 재료 생성…",
     "section.create": "셸 단면 속성 생성…",
     "solid_section.create": "솔리드 단면 속성 생성…",
     "coordinate_system.create": "고정 좌표계 생성…",
@@ -204,12 +205,16 @@ class MainWindow(PrepController, PrepWorkspace, QMainWindow):
                 self.dark_theme_action.setChecked(target == "dark")
         self.setStyleSheet(self._compose_window_stylesheet())
         palette = tokens_for_theme(target)
-        self.property_editor.setStyleSheet(
+        editor_qss = (
             f"QFrame#propertySectionHeading {{ background: {palette['raised']}; "
             f"border-top: 1px solid {palette['divider']}; border-bottom: 1px solid {palette['divider']}; }}"
             f"QFrame#propertyRow {{ background: {palette['surface']}; border-bottom: 1px solid {palette['alternate']}; }}"
+            f"QLabel#propertyLabel {{ color: {palette['text']}; }}"
             f"QLabel#propertyLabel[invalid='true'] {{ color: {palette['error']}; font-weight: bold; }}"
         )
+        self.property_editor.setStyleSheet(editor_qss)
+        if hasattr(self, "modeling") and hasattr(self.modeling, "panel"):
+            self.modeling.panel.editor.setStyleSheet(editor_qss)
         for key, spec in self.actions.specs.items():
             self.actions.actions[key].setIcon(icon(spec.icon or spec.key, theme=target))
         if hasattr(self, "edit_properties_action"):
@@ -358,6 +363,8 @@ class MainWindow(PrepController, PrepWorkspace, QMainWindow):
         self._refresh_tree()
         self._refresh_tree_appearances()
         self._refresh_fields()
+        if hasattr(self, "modeling") and self.modeling.active:
+            self.modeling.retranslate()
         self._live_status_changed({})
         active_dialog = getattr(self.mesh_workflow, "dialog", None)
         if active_dialog is not None and hasattr(active_dialog, "apply_ui_language"):
