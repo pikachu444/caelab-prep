@@ -360,3 +360,67 @@ def test_create_law2_and_plas_johns_material_via_menu_and_model_selector(tmp_pat
         assert pj_vals["n"] == pytest.approx(0.34)
     finally:
         window.close()
+
+
+def test_material_model_switch_preserves_unit_binding_and_law2_draft(tmp_path):
+    """Regressions: (1) 210 GPa -> LAW2 -> MPa stores 210,000 MPa; (2) LAW2 -> LAW1 -> LAW2 preserves PLAS_JOHNS/a/b."""
+    deck = _build_crash_deck(tmp_path / "crash")
+    session = PrepSession()
+    session.open_rad(str(deck))
+    window = MainWindow(session, enable_viewport=False)
+    window._allow_close = True
+    window.show()
+    _pump()
+    try:
+        op = window.modeling
+
+        # Start in LAW1, enter 210 GPa, switch to LAW2, then convert to MPa
+        op.actions["material.create"].trigger()
+        _pump()
+        e_unit = op.panel.editor.unit_selectors["young_modulus"]
+        assert e_unit.findText("GPa") >= 0
+        e_unit.setCurrentText("GPa")
+        _enter(op.panel, "young_modulus", 210)
+        _enter(op.panel, "density", 7.85e-9)
+        _enter(op.panel, "poisson_ratio", 0.3)
+        _enter(op.panel, "name", "High Modulus Steel")
+        _enter(op.panel, "native_id", 43)
+
+        op.panel.material_model_selector.setCurrentIndex(
+            op.panel.material_model_selector.findData("material.law2.create")
+        )
+        _pump()
+        assert op.panel.editor.unit_selectors["young_modulus"].currentText() == "GPa"
+        op.panel.editor.unit_selectors["young_modulus"].setCurrentText("MPa")
+        _pump()
+        assert op.panel.editor.editors["young_modulus"].numeric_value() == pytest.approx(210000.0)
+
+        # Configure PLAS_JOHNS + a/b, bounce LAW2 -> LAW1 -> LAW2, verify retained
+        fam_combo = op.panel.editor.editors["family"]
+        fam_combo.setCurrentIndex(fam_combo.findData("PLAS_JOHNS"))
+        _enter(op.panel, "a", 285)
+        _enter(op.panel, "b", 450)
+        op.panel.material_model_selector.setCurrentIndex(
+            op.panel.material_model_selector.findData("material.create")
+        )
+        _pump()
+        assert op.spec.key == "material.create"
+        op.panel.material_model_selector.setCurrentIndex(
+            op.panel.material_model_selector.findData("material.law2.create")
+        )
+        _pump()
+        assert op.spec.key == "material.law2.create"
+        assert op.panel.editor.editors["family"].currentData() == "PLAS_JOHNS"
+        assert op.panel.editor.editors["a"].numeric_value() == pytest.approx(285.0)
+        assert op.panel.editor.editors["b"].numeric_value() == pytest.approx(450.0)
+
+        QTest.mouseClick(op.panel.apply_button, Qt.MouseButton.LeftButton)
+        _pump()
+        assert not op.active, op.panel.error.text()
+        created = _card(session, "/MAT/PLAS_JOHNS/43")
+        vals = _fields(session, created["id"])
+        assert vals["young_modulus"] == pytest.approx(210000.0)
+        assert vals["a"] == pytest.approx(285.0)
+        assert vals["b"] == pytest.approx(450.0)
+    finally:
+        window.close()

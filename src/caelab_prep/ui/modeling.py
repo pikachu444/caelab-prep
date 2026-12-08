@@ -221,6 +221,7 @@ class ModelingActions(QObject):
         self.spec = None
         self.stack = None
         self._dock_sizes = None
+        self._material_drafts = {}
         self.actions = {}
         for key, label, glyph in self.COMMANDS:
             self.actions[key] = host._action(glyph, label, lambda checked=False, k=key: self.begin(k),
@@ -269,6 +270,7 @@ class ModelingActions(QObject):
         h = self.host
         if self.active or h._busy or not h._finish_pending_edits():
             return False
+        self._material_drafts.clear()
         try:
             target = None if key.endswith(".create") else h.provider.active_object()
             spec = h.provider.operation_spec(key, target)
@@ -285,6 +287,21 @@ class ModelingActions(QObject):
         self.refresh()
         return True
 
+    def _restore_draft_values(self, raw_values, unit_values, field_names=None):
+        names = tuple(field_names) if field_names is not None else tuple(raw_values.keys() | unit_values.keys())
+        for fname in names:
+            editor = self.panel.editor.editors.get(fname)
+            sel = self.panel.editor.unit_selectors.get(fname)
+            if fname in unit_values and sel is not None and sel.findText(unit_values[fname]) >= 0:
+                if sel.currentText() != unit_values[fname]:
+                    if editor is not None and hasattr(editor, "numeric_value") and hasattr(editor, "text") and not editor.text().strip():
+                        seed = editor.minimum if getattr(editor, "minimum", None) is not None else 1
+                        restore_editor_raw_value(editor, str(seed))
+                    # Fire selector signals so bind_units updates its active `previous` unit & scaled bounds.
+                    sel.setCurrentText(unit_values[fname])
+            if fname in raw_values and editor is not None:
+                restore_editor_raw_value(editor, raw_values[fname])
+
     def _switch_material_operation(self, new_key: str) -> None:
         if not self.active or self.host._busy or self.spec.key == new_key:
             return
@@ -292,21 +309,24 @@ class ModelingActions(QObject):
             return
         prev_raw = self.panel.editor.raw_values()
         prev_units = self.panel.editor.units()
+        self._material_drafts[self.spec.key] = (dict(prev_raw), dict(prev_units))
         try:
             spec = self.host.provider.operation_spec(new_key, None)
         except Exception as exc:
             self.panel.fail(str(getattr(exc, "message", exc)))
             return
+        saved_raw, saved_units = self._material_drafts.get(new_key, ({}, {}))
+        merged_raw = dict(saved_raw)
+        merged_units = dict(saved_units)
+        for fname in ("name", "native_id", "density", "young_modulus", "poisson_ratio"):
+            if fname in prev_raw:
+                merged_raw[fname] = prev_raw[fname]
+            if fname in prev_units:
+                merged_units[fname] = prev_units[fname]
         self.spec = spec
         self.panel.present(spec, self.host.property_editor.presentation, ko=self._ko())
-        for fname in ("name", "native_id", "density", "young_modulus", "poisson_ratio"):
-            if fname in prev_units and fname in self.panel.editor.unit_selectors:
-                sel = self.panel.editor.unit_selectors[fname]
-                if sel.findText(prev_units[fname]) >= 0:
-                    with QSignalBlocker(sel):
-                        sel.setCurrentText(prev_units[fname])
-            if fname in prev_raw and fname in self.panel.editor.editors:
-                restore_editor_raw_value(self.panel.editor.editors[fname], prev_raw[fname])
+        ordered = [field.name for field in spec.fields if field.name in merged_raw or field.name in merged_units]
+        self._restore_draft_values(merged_raw, merged_units, ordered)
         self._bind_context_choices()
         self._show()
 
@@ -326,14 +346,7 @@ class ModelingActions(QObject):
             membership_preview=membership_preview,
             ko=self._ko(),
         )
-        for fname, unit in prev_units.items():
-            sel = self.panel.editor.unit_selectors.get(fname)
-            if sel is not None and sel.findText(unit) >= 0:
-                with QSignalBlocker(sel):
-                    sel.setCurrentText(unit)
-        for fname, raw_val in prev_raw.items():
-            if fname in self.panel.editor.editors:
-                restore_editor_raw_value(self.panel.editor.editors[fname], raw_val)
+        self._restore_draft_values(prev_raw, prev_units)
         self._bind_context_choices()
 
     def _bind_context_choices(self):
@@ -426,6 +439,7 @@ class ModelingActions(QObject):
     def cancel(self):
         if not self.active:
             return
+        self._material_drafts.clear()
         self.spec = None
         self.panel.preview_button.hide()
         if self.stack is not None:

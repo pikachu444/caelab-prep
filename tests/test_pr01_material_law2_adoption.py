@@ -271,6 +271,7 @@ def test_reject_nonstructural_and_keep_unsupported_law2_variant_raw(tmp_path):
     shell = _card(session, "/PROP/SHELL/11")["id"]
     assert void not in {card["id"] for card in session.assignable_materials(part_id=part)}
     assert session.assignable_materials(element_kind="tetra10") == []
+    assert session.assignable_materials(part_id=part, element_kind="tetra10") == []
     revision = session.describe()["revision"]
     with pytest.raises(PrepError) as assignment_error:
         session.assign_part(part, material_id=void)

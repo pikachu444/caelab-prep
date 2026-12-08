@@ -493,12 +493,13 @@ class PrepSession(AnalysisCaseCommands, SourceModelCommands, ModelRelationComman
     def assignable_materials(self, *, part_id=None, element_kind=None):
         """List uniquely referenceable material cards for a PART or mesh element kind."""
         with self._lock:
+            kinds: set[str] = set()
             if part_id is not None:
                 _, _, refs = self._part_native_references(part_id)
                 self._ensure_projection()
-                kinds = self._projection_index["part_element_kinds"].get(refs["native_part_id"], ())
-            else:
-                kinds = (element_kind,)
+                kinds.update(self._projection_index["part_element_kinds"].get(refs["native_part_id"], ()))
+            if element_kind is not None:
+                kinds.add(element_kind)
             allowed = ELASTIC_MATERIALS if "tetra10" in kinds else STRUCTURAL_MATERIALS
             materials = [card for card in self.list_cards() if card["category"] == "Materials"]
             counts = Counter(native_identity(card["keyword"]) for card in materials)
