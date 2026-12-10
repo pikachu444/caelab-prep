@@ -576,7 +576,7 @@ def _count_element_families(elements) -> dict[str, int]:
 
 def evaluate_solver_admissibility(native_mesh, *, ko: bool = False) -> dict[str, dict]:
     """Evaluate generated NativeMesh connectivity against CalculiX 2.21 and OpenCourant / OpenRadioss."""
-    from ..application.mesher_solver_gate import _CCX, _RAD, require_generated_mesh_support
+    from ..application.mesher_solver_gate import _CCX, _RAD
     from ..cae_core.errors import PrepError
 
     counts = _count_element_families(native_mesh.elements) if native_mesh is not None else {}
@@ -594,19 +594,11 @@ def evaluate_solver_admissibility(native_mesh, *, ko: bool = False) -> dict[str,
                     found.append(fam)
         return found
 
-    # 1. CalculiX 2.21 (include quadratic native_export mappings: S6/S8/C3D20/C3D15)
-    _ccx_extended = {
-        **_CCX,
-        (9, 2, 2, 6): "S6",
-        (16, 2, 2, 8): "S8",
-        (17, 3, 2, 20): "C3D20",
-        (18, 3, 2, 15): "C3D15",
-    }
     tie_count = len(getattr(native_mesh, "ties", ()) or ()) if native_mesh is not None else 0
-    ccx_unsupported = _unsupported_families(_ccx_extended)
+    ccx_unsupported = _unsupported_families(_CCX)
     if native_mesh is not None and native_mesh.elements and not ccx_unsupported:
         ccx_kinds = tuple(sorted({
-            _ccx_extended[(c.element_type, c.dimension, c.order, len(c.node_ids))]
+            _CCX[(c.element_type, c.dimension, c.order, len(c.node_ids))]
             for c in native_mesh.elements
         }))
         tie_note = f", *TIE×{tie_count}" if tie_count else ""

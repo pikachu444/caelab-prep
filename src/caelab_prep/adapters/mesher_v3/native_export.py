@@ -21,21 +21,12 @@ import numpy as np
 from ...application.mesh_candidates import (
     PHYSICAL_FAMILIES, CellInventory, MeshNode, MeshPart, NativeMesh, PhysicalMeshCell, TieSurface,
 )
+from ...application.mesher_solver_gate import (
+    CALCULIX_ELEMENT_TYPES, GMSH_SLOTS_FROM_CALCULIX, _write_calculix_records,
+)
 from ...cae_core.errors import PrepError
 from ...radioss import modeling as rad
 
-_CCX = {
-    2: "S3",
-    3: "S4",
-    4: "C3D4",
-    5: "C3D8",
-    6: "C3D6",
-    9: "S6",
-    11: "C3D10",
-    16: "S8",
-    17: "C3D20",
-    18: "C3D15",
-}
 _RAD = {2: "SH3N", 3: "SHELL", 4: "TETRA4", 5: "BRICK", 11: "TETRA10", 17: "BRIC20"}
 _SHELL = {2, 3, 9, 16}
 _TRI = ((0, 1), (1, 2), (2, 0))
@@ -48,14 +39,6 @@ _EDGES = {
     18: _TRI + tuple((i + 3, j + 3) for i, j in _TRI) + tuple((i, i + 3) for i in range(3)),
 }
 _HEX_FACES = ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7))
-
-
-# CCX input slots in neutral Gmsh order. Corners and shell midsides already agree.
-_NEUTRAL_SLOTS = {
-    11: (0, 1, 2, 3, 4, 5, 6, 7, 9, 8),
-    17: (0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 16, 9, 17, 10, 18, 19, 12, 15, 13, 14),
-    18: (0, 1, 2, 3, 4, 5, 6, 8, 12, 7, 13, 14, 9, 11, 10),
-}
 
 
 @dataclass(frozen=True)
@@ -132,7 +115,7 @@ def create_result(
         kinds, ids, connectivity = model.mesh.getElements(dim, entity)
         for k, eids, nodes in zip(kinds, ids, connectivity, strict=True):
             kind = int(k)
-            if kind not in _CCX or (solver_target == "opencourant" and kind not in _RAD):
+            if kind not in CALCULIX_ELEMENT_TYPES or (solver_target == "opencourant" and kind not in _RAD):
                 raise PrepError("solver_element_unsupported", f"{solver_target} cannot export Gmsh {kind}.")
             properties = model.mesh.getElementProperties(kind)
             conn = nodes.reshape(len(eids), properties[3])
@@ -157,15 +140,15 @@ def create_result(
     )
 
 
-def _ccx_real(number):
-    # CalculiX 2.21 reads at most 20 characters in each comma-delimited field.
-    value = format(number, ".16g")
-    return value if len(value) <= 20 else format(number, ".12e")
-
-
 def _write_rows(stream, rows, fmt):
     for start in range(0, len(rows), 8192):
         stream.writelines(fmt % tuple(row) for row in rows[start : start + 8192])
+
+
+def _calculix_rows(ids, connectivity):
+    for start in range(0, len(ids), 8192):
+        end = start + 8192
+        yield from ((eid, *row) for eid, row in zip(ids[start:end].tolist(), connectivity[start:end].tolist()))
 
 
 @dataclass(frozen=True)
@@ -214,8 +197,8 @@ class MeshResult:
             key = (family.dimension, int(block.part))
             if key not in part_ids:
                 part_ids[key] = str(uuid5(self._identity, f"{family.dimension}:{block.part}"))
-            if block.kind in _NEUTRAL_SLOTS:
-                connectivity = connectivity[:, _NEUTRAL_SLOTS[block.kind]]
+            if block.kind in GMSH_SLOTS_FROM_CALCULIX:
+                connectivity = connectivity[:, GMSH_SLOTS_FROM_CALCULIX[block.kind]]
             for tag, row in zip(ids, connectivity):
                 eid, conn = int(tag), tuple(map(int, row))
                 if eid in element_types or len(set(conn)) != family.width or not node_ids.issuperset(conn):
@@ -260,26 +243,26 @@ class MeshResult:
         return "tied_inter_type2" if self.solver_target == "opencourant" else "tied_calculix"
 
     def _ccx_mesh(self, f):
-        f.write("*NODE,NSET=ALLN\n")
-        for tag, p in zip(self.node_tags, self.xyz, strict=True):
-            f.write(f"{tag}," + ",".join(map(_ccx_real, p)) + "\n")
-        for b in self.blocks:
-            f.write(f"*ELEMENT,TYPE={_CCX[b.kind]},ELSET=P{b.part}\n")
-            rows = np.column_stack((b.tags, b.nodes))
-            fields = ["%d"] * rows.shape[1]
-            # Input lines have at most 16 entries including the element ID.
-            fmt = ",".join(fields[:16])
-            if len(fields) > 16:
-                fmt += ",\n" + ",".join(fields[16:])
-            _write_rows(f, rows, fmt + "\n")
-        for i, tie in enumerate(self.ties, 1):
-            f.write(f"*NSET,NSET=SLN{i}\n")
-            for start in range(0, len(tie.slave_node_tags), 16):
-                f.write(",".join(map(str, tie.slave_node_tags[start : start + 16])) + "\n")
-            f.write(f"*SURFACE,NAME=SL{i},TYPE=NODE\nSLN{i}\n*SURFACE,NAME=MS{i},TYPE=ELEMENT\n")
-            for element, side in tie.master_element_sides:
-                f.write(f"{element},S{side}\n")
-            f.write(f"*TIE,NAME=T{i}\nSL{i},MS{i}\n")
+        tags, points = np.asarray(self.node_tags), np.asarray(self.xyz)
+        if (tags.ndim != 1 or not len(tags) or tags.dtype.kind not in "iu"
+                or points.shape != (len(tags), 3) or points.dtype.kind not in "fiu"):
+            raise PrepError("invalid_candidate", "Invalid V3 node table.")
+        blocks = []
+        for block in self.blocks:
+            if not isinstance(block.kind, Integral) or block.kind not in CALCULIX_ELEMENT_TYPES:
+                raise PrepError("solver_element_unsupported", f"CalculiX cannot export Gmsh {block.kind}.")
+            width = PHYSICAL_FAMILIES[block.kind].width
+            ids, connectivity = np.asarray(block.tags), np.asarray(block.nodes)
+            if (ids.ndim != 1 or not len(ids) or ids.dtype.kind not in "iu"
+                    or connectivity.shape != (len(ids), width) or connectivity.dtype.kind not in "iu"
+                    or isinstance(block.part, bool) or not isinstance(block.part, Integral) or block.part <= 0):
+                raise PrepError("invalid_candidate", "Invalid V3 element IDs, part or connectivity table.")
+            blocks.append((f"P{block.part}", CALCULIX_ELEMENT_TYPES[block.kind], width,
+                           _calculix_rows(ids, connectivity)))
+        if self.parts and {p.original_entity for p in self.parts} != {block.part for block in self.blocks}:
+            raise PrepError("invalid_candidate", "V3 part declarations disagree with element ownership.")
+        nodes = zip(tags.tolist(), points.tolist())
+        _write_calculix_records(f, nodes, blocks, self.ties, length_unit="mm", node_set="ALLN")
 
     def write_calculix(self, destination):
         path = Path(destination)
@@ -297,7 +280,7 @@ class MeshResult:
         for block in self.blocks:
             if block.kind not in _RAD:
                 raise PrepError(
-                    "solver_element_unsupported", f"OpenCourant cannot export {_CCX[block.kind]}."
+                    "solver_element_unsupported", f"OpenCourant cannot export {CALCULIX_ELEMENT_TYPES[block.kind]}."
                 )
             f.write(f"/{_RAD[block.kind]}/{block.part}\n")
             conn = block.nodes

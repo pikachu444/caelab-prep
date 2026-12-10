@@ -425,6 +425,28 @@ mesh.write_calculix(Path("mesh-output/part.inp"))
 
 `write_calculix`는 절점·요소를 담은 메시 include를 씁니다. 구속과 하중이 있는 실행 덱에는 `export_analysis`에 원래 절점 ID별 `support_nodes`·`nodal_forces`와 탄성계수·푸아송비·밀도를 전달합니다. 셸에는 두께도 지정합니다. 해석 단위는 N, mm, Mg, s입니다. 형상별 지원 범위, CalculiX 기준해와의 오차, OpenCourant 해석 결과 및 대형 모델 측정값을 함께 제공합니다. [산업 벤치마크 기록](mesher-v3-architecture-and-benchmarks.md#iteration-2-verification)
 
+<a id="calculix-mesh-export"></a>
+
+## CalculiX 메시 include 내보내기
+
+v1.0의 대화형 CalculiX 작업은 PrePoMax에서 진행합니다. Prep에서 생성한 메시를 GUI 없이 전달하려면 `caelab-prep mesh`의 JSON 응답에 있는 `assets.metadata` 경로를 입력합니다.
+
+```powershell
+caelab-prep export-calculix path/to/metadata.json --output mesh.inc
+```
+
+원본 길이 단위가 미정일 때는 `--length-unit mm`처럼 실제 단위를 지정합니다. 좌표는 변환하지 않습니다. 기존 출력 덮어쓰기는 `--overwrite`로 지정합니다. CLI는 출력 경로와 part UUID별 `part_elsets`를 JSON으로 반환합니다.
+
+```python
+from caelab_prep.application.mesh_candidates import read_mesh_candidate
+from caelab_prep.application.mesher_solver_gate import write_calculix_mesh_include
+
+candidate = read_mesh_candidate("path/to/metadata.json")
+part_elsets = write_calculix_mesh_include(candidate, "mesh.inc")
+```
+
+Python 함수는 생성 후보, `NativeMesh`, Mesher V3 결과를 받습니다. C3D4/C3D6/C3D8/C3D10/C3D15/C3D20과 S3/S4/S6/S8의 절점 ID와 요소 ID를 보존합니다. V3의 기존 `MeshResult.write_calculix`도 같은 writer를 사용하며 `ALLN`과 `P<part>` 이름을 제공합니다. 실행 덱은 `*INCLUDE,INPUT=mesh.inc`와 해당 ELSET을 사용해 재료·단면·구속·하중·스텝을 정의합니다.
+
 <a id="cad-mesher-backend"></a>
 
 ## CAD 메시 생성용 Python API

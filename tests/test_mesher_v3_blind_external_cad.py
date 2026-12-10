@@ -33,7 +33,7 @@ def _load_manifest_entries() -> list[dict]:
     entries = []
     for bucket in ("external_public", "blind_industrial", "blind_appliances_engine_slender"):
         for item in data.get(bucket, []):
-            entries.append({"bucket": bucket, **item})
+            entries.append({"bucket": bucket, **item, "path": root / item["path"]})
     assert entries, f"MANIFEST.json in {root} contains zero CAD entries."
     return entries
 

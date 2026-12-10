@@ -3,6 +3,14 @@ name: Prep document and adapters
 on:
   push:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      blind_cad_url:
+        description: HTTPS URL of an external CAD tar archive with MANIFEST.json and relative paths
+        type: string
+      blind_cad_sha256:
+        description: SHA-256 of the external CAD archive
+        type: string
 
 permissions:
   contents: read
@@ -35,6 +43,11 @@ jobs:
           "$py" -m pip install dist/*.whl numpy
           cd "$RUNNER_TEMP"
           "$py" -I -c "from caelab_prep.adapters.mesher_v3.kernel_bridge import is_native_loaded; assert is_native_loaded()"
+      - name: CI test file coverage
+        run: python -m pytest -q tests/test_pr04_ci_workflow_coverage.py
+      - name: Windows PowerShell launcher
+        if: runner.os == 'Windows'
+        run: python -m pytest -v -ra --require-no-skips tests/test_source_models_ux_and_launcher.py::test_windows_launcher_dry_run_does_not_create_environment
       - run: python -m pytest -q tests/test_portable_packaging.py
       - run: python -m pytest -q tests/test_structured_geometry.py
       - run: python -m pytest -q tests/test_structured_adoption.py -k mismatched_original
@@ -66,6 +79,11 @@ jobs:
         run: python -m pytest -q tests/test_geometry_features_ui.py
       - name: Qt document regression
         run: python -m pytest -vv tests/test_gui_document_flow.py tests/test_common_widgets.py tests/test_prep_presentation.py tests/test_curve_plot_scale.py tests/test_program_comparison.py tests/test_property_presentations.py tests/test_reference_adapters.py tests/test_modeling_ui.py tests/test_pr01_material_law2_ui.py tests/test_viewport_visibility.py tests/test_conditions_ui.py tests/test_collection_editors.py tests/test_numeric_units.py tests/test_native_units_ui.py tests/test_groups_ui.py tests/test_responsive_inspector.py tests/test_selection_menu.py tests/test_analysis_cases_ui.py tests/test_case_entrypoints.py tests/test_curve_workflow.py tests/test_viewport_scaling.py tests/test_part_property_refresh.py tests/test_node_moves_ui.py tests/test_group_member_review_ui.py tests/test_node_merges_ui.py tests/test_shell_normals_ui.py tests/test_element_deletion_ui.py tests/test_part_reassignment_ui.py tests/test_node_coalescence_ui.py tests/test_mesh_target_drop_ui.py tests/test_tree_appearance.py tests/test_courant_workspace.py tests/test_edge_split_and_mesh_edits_d23_d25.py
+      - name: Source labels and Windows batch entry point
+        run: >-
+          python -m pytest -v -ra --require-no-skips
+          tests/test_source_models_ux_and_launcher.py::test_source_and_instance_labels_hide_internal_ids
+          tests/test_source_models_ux_and_launcher.py::test_windows_batch_points_to_launcher
 
   cad-worker:
     runs-on: ubuntu-latest
@@ -94,6 +112,16 @@ jobs:
         run: python -m pytest -q tests/test_gmsh_criteria.py -k persisted_profile_reaches_actual
       - name: Actual geometry-only CAD inspection
         run: python -m pytest -q tests/test_geometry_inspection.py -k actual_geometry_inspection
+      - name: Procedural CAD and Mesher V3 checks
+        env:
+          OMP_NUM_THREADS: '1'
+        run: >-
+          python -m pytest -v -ra --require-no-skips
+          tests/test_cad_sweep_controls.py tests/test_hybrid_hex_core.py
+          tests/test_structured_multipatch_hex.py tests/test_structured_vertex_fork.py
+          tests/test_mesher_v3_cavity_size.py tests/test_mesher_v3_material_junctions.py
+          tests/test_mesher_v3_planar_contacts.py
+          tests/test_mesher_v3_rib_prism.py tests/test_mesher_v3_wall_refinement.py
 
   live-automation:
     runs-on: ubuntu-24.04
@@ -166,6 +194,12 @@ jobs:
         run: xvfb-run -a -s "-screen 0 1920x1080x24" python -m pytest -q -s tests/test_structured_mesh_native.py tests/test_structured_hex_native.py tests/test_group_member_review_native.py tests/test_node_merges_native.py tests/test_node_coalescence_native.py
       - name: Existing native rendering regression
         run: xvfb-run -a -s "-screen 0 1920x1080x24" python -m pytest -q -s tests/test_native_render.py tests/test_case_entrypoints.py tests/test_curve_workflow.py tests/test_external_mesh_native.py tests/test_source_models_ui.py tests/test_prepared_replacement_ui.py tests/test_model_relations_host.py tests/test_large_integer_selection.py
+      - name: Hybrid slice and theme rendering
+        env:
+          OMP_NUM_THREADS: '1'
+        run: >-
+          xvfb-run -a -s "-screen 0 1920x1080x24" python -m pytest -v -ra --require-no-skips
+          tests/test_prep_hybrid_slice_gui.py tests/test_prep_theme_and_hex_builder_ui.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -221,6 +255,106 @@ jobs:
         with:
           name: solver-generation-evidence
           path: solver-evidence/
+
+  calculix-equilibrium:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CAELAB_REQUIRE_CCX: '1'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y libglu1-mesa libgl1 calculix-ccx
+      - run: python -m pip install -e ".[cad,dev]"
+      - name: Real CalculiX assembly equilibrium and mesh export
+        run: |
+          command -v ccx
+          python -m pytest -v -ra --capture=tee-sys --require-no-skips --basetemp=ccx-evidence tests/test_mesher_complex_3d_benchmarks.py tests/test_pr03_calculix_mesh_export.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: calculix-equilibrium-evidence
+          path: |
+            ccx-evidence/**/mesh.inc
+            ccx-evidence/**/control.inp
+            ccx-evidence/**/control.dat
+
+  mesher-v3-industrial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      LIBGL_ALWAYS_SOFTWARE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y libglu1-mesa libgl1 libegl1 xvfb xauth calculix-ccx=2.21-1
+      - run: python -m pip install -e ".[cad,dev]" "vtk>=9.4,<10"
+      - name: Obtain the pinned official OpenCourant release
+        run: |
+          set -o pipefail
+          curl --fail --location --retry 2 https://github.com/OpenCourant/OpenCourant/releases/download/latest-20261011/OpenCourant_linux64.zip --output opencourant.zip
+          echo "6cb419677ca36d73acb96218cc0cf5e4f7d50494d9c7812ba27935e3c0f8ec94  opencourant.zip" | sha256sum --check
+          unzip -q opencourant.zip -d solver
+          chmod +x solver/OpenCourant/exec/*
+          echo "CAELAB_OPENCOURANT=$PWD/solver/OpenCourant" >> "$GITHUB_ENV"
+          for stage in starter engine; do
+            digest=$(unzip -p opencourant.zip "OpenCourant/exec/${stage}_linux64_gf" | sha256sum)
+            echo "CAELAB_${stage^^}_SHA256=${digest%% *}" >> "$GITHUB_ENV"
+          done
+      - name: Procedural industrial models and native solver comparison
+        # Windows private-commit checks run in mesher-v3-scale-windows.
+        run: >-
+          xvfb-run -a -s "-screen 0 1920x1080x24" python -m pytest -v -ra --require-no-skips
+          tests/test_mesher_v3_industrial_benchmarks.py tests/test_mesher_v3_practical_gates.py
+          -k "not test_cold_industrial_scale"
+
+  mesher-v3-scale-windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e ".[cad,dev]"
+      - name: Cold CAD generation and native private-commit measurement
+        run: python -m pytest -v -ra --require-no-skips tests/test_mesher_v3_industrial_benchmarks.py::test_cold_industrial_scale
+
+  blind-external-cad:
+    if: github.event_name == 'workflow_dispatch' && inputs.blind_cad_url != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y libglu1-mesa libgl1
+      - run: python -m pip install -e ".[cad,dev]"
+      - name: Unpack caller-supplied CAD corpus
+        env:
+          CORPUS_URL: ${{ inputs.blind_cad_url }}
+          CORPUS_SHA256: ${{ inputs.blind_cad_sha256 }}
+        run: |
+          [[ "$CORPUS_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]
+          curl --fail --location --proto '=https' --retry 2 "$CORPUS_URL" --output "$RUNNER_TEMP/blind-cad.tar"
+          echo "$CORPUS_SHA256  $RUNNER_TEMP/blind-cad.tar" | sha256sum --check --strict
+          python -c 'import shutil, sys; shutil.unpack_archive(sys.argv[1], sys.argv[2], format="tar", filter="data")' "$RUNNER_TEMP/blind-cad.tar" "$RUNNER_TEMP/blind-cad"
+      - name: External CAD corpus
+        run: |
+          export CAELAB_BLIND_CAD_DIR="$RUNNER_TEMP/blind-cad"
+          python -m pytest -v -ra --require-no-skips tests/test_mesher_v3_blind_external_cad.py
 
   structured-recipes:
     runs-on: ubuntu-24.04

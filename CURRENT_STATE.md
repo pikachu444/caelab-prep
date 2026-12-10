@@ -2,6 +2,14 @@
 
 실행 순서는 [단계 계획 앞부분](docs/execution-stages.md#execution-order)을 따릅니다. 첫 코드는 D03 표시 갱신이며 D23/D38의 기존 과업 확인, D24/D25 성능·편집 확대, D26–D31 메시·8제품 후속, D19 재료 적용, D33/D34/D36 실제 환경·전체 인수까지 이어갑니다. 이 문서의 N01–N26 상태와 7/16/3 분류는 유지합니다.
 
+## Wave 3A — 헤드리스 CalculiX 메시와 CI 시험 범위
+
+- [PR-03 #90](https://github.com/pikachu444/caelab-prep/issues/90), [WB-09](https://github.com/pikachu444/caelab-workbench/issues/127). 기준 `a6a75a9`의 작업 트리에서 [공용 CalculiX writer](src/caelab_prep/application/mesher_solver_gate.py)를 V3 출력과 생성 후보에 연결했습니다. CLI `export-calculix`는 생성 후보 `metadata.json`을 읽어 메시 include와 part UUID별 ELSET 이름을 출력합니다. [Python과 CLI 사용법](docs/usage.md#calculix-mesh-export). v1.0 대화형 CalculiX 작업은 PrePoMax 중심이고 Prep GUI 내보내기는 v1.1+ 후속입니다.
+- [PR-04 #91](https://github.com/pikachu444/caelab-prep/issues/91). [워크플로](.github/workflows/prep-tests.yml)에 누락 16개와 신규 2개를 연결했습니다. 절차형 CAD는 Gmsh/NumPy와 필요한 V3 네이티브 커널을 사용합니다. Qt 소스 모델은 offscreen, 하이브리드 단면과 테마는 X11/VTK에 배정했습니다. Linux 산업 시험에는 CalculiX 2.21·OpenCourant 20261011·VTK, Windows 전용 콜드 시험에는 Job Object 측정이 필요합니다. OCP fixture 환경과 VTK GUI 환경은 분리했습니다. 외부 CAD corpus는 별도 수동 실행에서 manifest와 해시를 받습니다.
+- Windows에서 export/coverage 26건, CAD 회귀 74건, Qt/PrePoMax 39건, 네이티브 커널·CLI 영향 검사 30건이 통과했습니다. 7파트 평형 입력은 13,146절점, 57,185 C3D4 요소, 7 ELSET으로 작성했습니다. 로컬 `ccx`가 없고 WSL 접근이 거부되어 이 평형 풀이와 고차 요소 실제 풀이 2건은 미확인입니다. Linux job은 `calculix-ccx`를 설치하고 건너뜀 없이 실행하도록 지정했습니다. 실제 GitHub Actions 실행은 남아 있습니다.
+- V3 실무 시험은 1건 통과, 3건 실패했습니다. 원래 메시 경계면 edge gradation과 solid quality 검사가 입력을 거부했습니다. 산업 전체 실행은 fixture·판정기 21건 통과와 제품 시험 8건 실패를 기록한 뒤 중단했습니다. 리브 브래킷의 solid quality 실패와 실무 시험의 표면 gradation 실패는 변경 전 `a6a75a9`에서도 재현했습니다. 외부 corpus는 원통 trim seam 처리에서 멈췄습니다. CI의 해당 검사는 실패를 그대로 보고하며 N18과 산업 수용은 열어 둡니다.
+- 9파트 콜드 시험의 고해상도 메시에서 초기 통합 writer가 15.338초로 기존 10초 기준을 넘었습니다. V3가 이미 정렬한 연결을 그대로 공용 writer에 넘기도록 수정했습니다. 같은 569,205요소 MSH를 다시 열어 내보내는 데 9.111초가 걸렸고, 독립 판정기가 include의 절점 좌표와 순서가 있는 요소 연결을 MSH와 대조했습니다. 콜드 시험 전체의 재통과는 확인하지 못했습니다.
+
 <a id="pr01-law2-adoption"></a>
 
 ## Wave 2 `PR-01` Johnson–Cook 재료 채택 및 생성 — 2026-12-07
