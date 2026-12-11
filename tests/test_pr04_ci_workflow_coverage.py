@@ -25,6 +25,8 @@ COLD_SCALE = f"{INDUSTRIAL}::test_cold_industrial_scale"
 RIBBED_BRACKET = "[industrial_ribbed_l_bracket]"
 BRACKET_REASON = "pre-existing ribbed-bracket mesh quality failure, tracked separately"
 PRACTICAL_REASON = "pre-existing mesher quality failure on base, tracked separately"
+REAL_SOLVER = f"{INDUSTRIAL}::test_real_solver_response"
+MEMORY_REASON = "fine C3D10 reference solve needs more memory than a hosted runner; run locally"
 # These cases remain runnable locally. The workflow omits them by node ID.
 CI_EXCLUSIONS = {
     f"{COLD_SCALE}{RIBBED_BRACKET}": BRACKET_REASON,
@@ -167,7 +169,15 @@ def _assert_required_nodes(workflow):
     assert len(bracket_nodes) == 2 and practical_nodes <= collected and CI_EXCLUSIONS == expected_exclusions, (
         "Document exactly the two ribbed-bracket and three practical CAD CI exclusions."
     )
-    active = collected - CI_EXCLUSIONS.keys()
+    # Every real-solver comparison first solves a fine C3D10 reference; that
+    # exceeds hosted-runner memory, so the whole test runs locally only.
+    memory_nodes = {node for node in collected if node.startswith(REAL_SOLVER + "[")}
+    assert memory_nodes, "test_real_solver_response must still be collected"
+    for job, condition, targets, deselected in _pytest_invocations(workflow):
+        for node in memory_nodes:
+            if any(_selects(target, node) for target in targets) and not any(node.startswith(d) for d in deselected):
+                raise AssertionError(f"{MEMORY_REASON}: {node} is scheduled in {job}")
+    active = collected - CI_EXCLUSIONS.keys() - memory_nodes
     required = {
         "calculix-equilibrium": {node for node in active if node.startswith(tuple(f"{f}::" for f in CALCULIX_FILES))},
         "mesher-v3-industrial": {node for node in active if node.startswith((INDUSTRIAL + "::", PRACTICAL + "::"))
