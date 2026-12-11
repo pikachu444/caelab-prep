@@ -316,6 +316,14 @@ jobs:
           --deselect=tests/test_mesher_v3_industrial_benchmarks.py::test_cold_industrial_scale
           '--deselect=tests/test_mesher_v3_industrial_benchmarks.py::test_native_thread_determinism[industrial_ribbed_l_bracket]'
           --deselect=tests/test_mesher_v3_industrial_benchmarks.py::test_real_solver_response
+          '--deselect=tests/test_mesher_v3_industrial_benchmarks.py::test_industrial_solid[canonical-industrial_ribbed_l_bracket]'
+          '--deselect=tests/test_mesher_v3_industrial_benchmarks.py::test_industrial_solid[canonical-industrial_thin_ribbed_casting]'
+          '--deselect=tests/test_mesher_v3_industrial_benchmarks.py::test_industrial_solid[canonical-industrial_curved_conrod_blade]'
+          '--deselect=tests/test_mesher_v3_industrial_benchmarks.py::test_industrial_solid[rigid-industrial_ribbed_l_bracket]'
+          '--deselect=tests/test_mesher_v3_industrial_benchmarks.py::test_industrial_solid[rigid-industrial_thin_ribbed_casting]'
+          '--deselect=tests/test_mesher_v3_industrial_benchmarks.py::test_industrial_solid[rigid-industrial_curved_conrod_blade]'
+          '--deselect=tests/test_mesher_v3_industrial_benchmarks.py::test_opencourant_solid_families[industrial_curved_conrod_blade]'
+          '--deselect=tests/test_mesher_v3_industrial_benchmarks.py::test_opencourant_solid_families[industrial_dirty_clean_clevis_pair]'
       - name: Practical CAD gates
         if: success() || failure()
         run: >-

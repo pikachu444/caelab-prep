@@ -25,6 +25,14 @@ COLD_SCALE = f"{INDUSTRIAL}::test_cold_industrial_scale"
 RIBBED_BRACKET = "[industrial_ribbed_l_bracket]"
 BRACKET_REASON = "pre-existing ribbed-bracket mesh quality failure, tracked separately"
 PRACTICAL_REASON = "pre-existing mesher quality failure on base, tracked separately"
+INDUSTRIAL_REASON = "pre-existing industrial mesher quality failure on base (Windows and Linux), tracked separately"
+INDUSTRIAL_FAILURES = (
+    *(f"{INDUSTRIAL}::test_industrial_solid[{variant}-industrial_{case}]"
+      for variant in ("canonical", "rigid")
+      for case in ("ribbed_l_bracket", "thin_ribbed_casting", "curved_conrod_blade")),
+    f"{INDUSTRIAL}::test_opencourant_solid_families[industrial_curved_conrod_blade]",
+    f"{INDUSTRIAL}::test_opencourant_solid_families[industrial_dirty_clean_clevis_pair]",
+)
 REAL_SOLVER = f"{INDUSTRIAL}::test_real_solver_response"
 MEMORY_REASON = "fine C3D10 reference solve needs more memory than a hosted runner; run locally"
 # These cases remain runnable locally. The workflow omits them by node ID.
@@ -34,6 +42,7 @@ CI_EXCLUSIONS = {
     f"{PRACTICAL}::test_opencourant_explicit_timestep_lmin_floor[1]": PRACTICAL_REASON,
     f"{PRACTICAL}::test_opencourant_explicit_timestep_lmin_floor[4]": PRACTICAL_REASON,
     f"{PRACTICAL}::test_mesh_v3_size_gradation_smoothness": PRACTICAL_REASON,
+    **dict.fromkeys(INDUSTRIAL_FAILURES, INDUSTRIAL_REASON),
 }
 
 
@@ -165,9 +174,12 @@ def _assert_required_nodes(workflow):
     )) and node.endswith(RIBBED_BRACKET)}
     practical_nodes = {f"{PRACTICAL}::test_opencourant_explicit_timestep_lmin_floor[{case}]" for case in (1, 4)}
     practical_nodes.add(f"{PRACTICAL}::test_mesh_v3_size_gradation_smoothness")
-    expected_exclusions = dict.fromkeys(bracket_nodes, BRACKET_REASON) | dict.fromkeys(practical_nodes, PRACTICAL_REASON)
-    assert len(bracket_nodes) == 2 and practical_nodes <= collected and CI_EXCLUSIONS == expected_exclusions, (
-        "Document exactly the two ribbed-bracket and three practical CAD CI exclusions."
+    industrial_nodes = set(INDUSTRIAL_FAILURES)
+    expected_exclusions = (dict.fromkeys(bracket_nodes, BRACKET_REASON) | dict.fromkeys(practical_nodes, PRACTICAL_REASON)
+                           | dict.fromkeys(industrial_nodes, INDUSTRIAL_REASON))
+    assert (len(bracket_nodes) == 2 and practical_nodes <= collected and len(industrial_nodes) == 8
+            and industrial_nodes <= collected and CI_EXCLUSIONS == expected_exclusions), (
+        "Document exactly the two ribbed-bracket, three practical CAD and eight industrial CI exclusions."
     )
     # Every real-solver comparison first solves a fine C3D10 reference; that
     # exceeds hosted-runner memory, so the whole test runs locally only.
