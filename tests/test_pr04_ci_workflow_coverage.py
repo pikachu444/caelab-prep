@@ -32,6 +32,10 @@ INDUSTRIAL_FAILURES = (
       for case in ("ribbed_l_bracket", "thin_ribbed_casting", "curved_conrod_blade")),
     f"{INDUSTRIAL}::test_opencourant_solid_families[industrial_curved_conrod_blade]",
     f"{INDUSTRIAL}::test_opencourant_solid_families[industrial_dirty_clean_clevis_pair]",
+    *(f"{INDUSTRIAL}::test_real_solver_candidate[{params}]" for params in (
+        "1-1-conformal-calculix-False", "1-1-tied-calculix-False", "1-2-tied-calculix-False",
+        "4-1-conformal-calculix-False", "1-1-conformal-calculix-True",
+    )),
 )
 REAL_SOLVER = f"{INDUSTRIAL}::test_real_solver_response"
 MEMORY_REASON = "fine C3D10 reference solve needs more memory than a hosted runner; run locally"
@@ -132,6 +136,23 @@ def _pytest_invocations(workflow):
                 yield job, condition, targets, deselected
 
 
+def _all_pytest_selections(workflow):
+    """Every active pytest command, filtered or not, with its path-like targets.
+
+    Unlike _pytest_invocations this never drops a command because of an option
+    such as -k or -m, so it can only over-report what a job may run.
+    """
+    for job, _, step in _active_steps(workflow):
+        for line in _commands(step):
+            if not re.search(r"(?:^|\s)(?:python(?:3)?\s+-m\s+)?pytest(?:\s|$)", line):
+                continue
+            args = shlex.split(line, comments=True)
+            rest = args[args.index("pytest") + 1:] if "pytest" in args else args
+            deselected = [a.removeprefix("--deselect=") for a in rest if a.startswith("--deselect=")]
+            targets = [a for a in rest if not a.startswith("-") and (a.startswith("tests") or ".py" in a)]
+            yield job, targets or ["tests"], deselected
+
+
 def _pytest_arguments(workflow):
     for _, _, targets, deselected in _pytest_invocations(workflow):
         if not deselected:
@@ -177,18 +198,18 @@ def _assert_required_nodes(workflow):
     industrial_nodes = set(INDUSTRIAL_FAILURES)
     expected_exclusions = (dict.fromkeys(bracket_nodes, BRACKET_REASON) | dict.fromkeys(practical_nodes, PRACTICAL_REASON)
                            | dict.fromkeys(industrial_nodes, INDUSTRIAL_REASON))
-    assert (len(bracket_nodes) == 2 and practical_nodes <= collected and len(industrial_nodes) == 8
+    assert (len(bracket_nodes) == 2 and practical_nodes <= collected and len(industrial_nodes) == 13
             and industrial_nodes <= collected and CI_EXCLUSIONS == expected_exclusions), (
-        "Document exactly the two ribbed-bracket, three practical CAD and eight industrial CI exclusions."
+        "Document exactly the two ribbed-bracket, three practical CAD and thirteen industrial CI exclusions."
     )
     # Every real-solver comparison first solves a fine C3D10 reference; that
     # exceeds hosted-runner memory, so the whole test runs locally only.
     memory_nodes = {node for node in collected if node.startswith(REAL_SOLVER + "[")}
     assert memory_nodes, "test_real_solver_response must still be collected"
-    for job, condition, targets, deselected in _pytest_invocations(workflow):
+    for job, targets, deselected in _all_pytest_selections(workflow):
         for node in memory_nodes:
             if any(_selects(target, node) for target in targets) and not any(node.startswith(d) for d in deselected):
-                raise AssertionError(f"{MEMORY_REASON}: {node} is scheduled in {job}")
+                raise AssertionError(f"{MEMORY_REASON}: {node} may be scheduled in {job}")
     active = collected - CI_EXCLUSIONS.keys() - memory_nodes
     required = {
         "calculix-equilibrium": {node for node in active if node.startswith(tuple(f"{f}::" for f in CALCULIX_FILES))},

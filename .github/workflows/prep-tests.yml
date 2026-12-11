@@ -324,6 +324,11 @@ jobs:
           '--deselect=tests/test_mesher_v3_industrial_benchmarks.py::test_industrial_solid[rigid-industrial_curved_conrod_blade]'
           '--deselect=tests/test_mesher_v3_industrial_benchmarks.py::test_opencourant_solid_families[industrial_curved_conrod_blade]'
           '--deselect=tests/test_mesher_v3_industrial_benchmarks.py::test_opencourant_solid_families[industrial_dirty_clean_clevis_pair]'
+          '--deselect=tests/test_mesher_v3_industrial_benchmarks.py::test_real_solver_candidate[1-1-conformal-calculix-False]'
+          '--deselect=tests/test_mesher_v3_industrial_benchmarks.py::test_real_solver_candidate[1-1-tied-calculix-False]'
+          '--deselect=tests/test_mesher_v3_industrial_benchmarks.py::test_real_solver_candidate[1-2-tied-calculix-False]'
+          '--deselect=tests/test_mesher_v3_industrial_benchmarks.py::test_real_solver_candidate[4-1-conformal-calculix-False]'
+          '--deselect=tests/test_mesher_v3_industrial_benchmarks.py::test_real_solver_candidate[1-1-conformal-calculix-True]'
       - name: Practical CAD gates
         if: success() || failure()
         run: >-

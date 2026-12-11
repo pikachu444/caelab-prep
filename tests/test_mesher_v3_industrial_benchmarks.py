@@ -361,6 +361,28 @@ def test_real_solver_response(anonymous_dir, reference_cache, case, order, mode,
                              reference_cache, transformed=transformed, tied=mode == "tied")
 
 
+@pytest.mark.parametrize("case,order,mode,solver,transformed", [
+    *((*row, False) for row in _SOLVES),
+    (1, 1, "conformal", "calculix", True),
+    (2, 1, "conformal", "opencourant", True),
+])
+@_anonymous_call()
+def test_real_solver_candidate(anonymous_dir, case, order, mode, solver, transformed):
+    """Candidate export, native solve and field grading without the fine reference.
+
+    Hosted CI runs this; test_real_solver_response adds the fine C3D10 reference
+    comparison, which needs more memory than a hosted runner has.
+    """
+    with referee.gmsh_runtime_guard():
+        from caelab_prep.application.mesher_v3 import generate_mesh_v3
+
+        step, msh, result, _ = _generate(generate_mesh_v3, anonymous_dir, case, order=order,
+                                         mode=mode, solver=solver, transformed=transformed)
+    referee.audit_solver_e2e(case, step, referee.mesh_from_file(msh), result,
+                             referee.TARGET_MM[case], solver, anonymous_dir / "solve",
+                             None, transformed=transformed, tied=mode == "tied", compare_reference=False)
+
+
 @pytest.mark.parametrize("case", [3, 5, 7], ids=referee.CASE_NAMES.get)
 @_product_session()
 def test_opencourant_solid_families(anonymous_dir, case):

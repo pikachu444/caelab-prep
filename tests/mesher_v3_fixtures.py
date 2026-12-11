@@ -3174,7 +3174,7 @@ def _reference_solution(case, step, h, directory, transformed):
 
 
 def audit_solver_e2e(case, step, mesh, result, target_size, solver_target, output_dir, cache_dir,
-                     *, transformed=False, tied=False):
+                     *, transformed=False, tied=False, compare_reference=True):
     """Export the analysis on the delivered mesh using public nodal IDs and physical inputs.
 
     export_analysis returns the exact runnable .inp or _0000.rad. The analysis needs
@@ -3197,6 +3197,10 @@ def audit_solver_e2e(case, step, mesh, result, target_size, solver_target, outpu
     if tied:
         assert master_faces
         audit_tie_jumps(mesh, fields, master_faces=master_faces)
+    if not compare_reference:
+        # The candidate deck, its native solve and field grading are complete;
+        # only the fine C3D10 reference comparison is left to the full test.
+        return candidate
     reference, _, _ = _reference_solution(case, step, target_size, cache_dir, transformed)
     errors = _response_errors(candidate, reference)
     assert errors["displacement"] < .03 and errors["gauge_stress"] < .05, errors
