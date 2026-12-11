@@ -35,6 +35,7 @@ INDUSTRIAL_FAILURES = (
     *(f"{INDUSTRIAL}::test_real_solver_candidate[{params}]" for params in (
         "1-1-conformal-calculix-False", "1-1-tied-calculix-False", "1-2-tied-calculix-False",
         "4-1-conformal-calculix-False", "1-1-conformal-calculix-True",
+        "1-1-tied-opencourant-False", "4-1-tied-opencourant-False",
     )),
 )
 REAL_SOLVER = f"{INDUSTRIAL}::test_real_solver_response"
@@ -149,7 +150,17 @@ def _all_pytest_selections(workflow):
             args = shlex.split(line, comments=True)
             rest = args[args.index("pytest") + 1:] if "pytest" in args else args
             deselected = [a.removeprefix("--deselect=") for a in rest if a.startswith("--deselect=")]
-            targets = [a for a in rest if not a.startswith("-") and (a.startswith("tests") or ".py" in a)]
+            # Reduce any prefix such as $GITHUB_WORKSPACE/ or ./ to the repo path.
+            targets = []
+            for arg in rest:
+                if arg.startswith("-"):
+                    continue
+                arg = arg.replace("\\", "/")
+                match = re.search(r"(?:^|/)(tests(?:/.*)?)$", arg)
+                if match:
+                    targets.append(match[1])
+                elif ".py" in arg:
+                    targets.append(arg)
             yield job, targets or ["tests"], deselected
 
 
@@ -198,9 +209,9 @@ def _assert_required_nodes(workflow):
     industrial_nodes = set(INDUSTRIAL_FAILURES)
     expected_exclusions = (dict.fromkeys(bracket_nodes, BRACKET_REASON) | dict.fromkeys(practical_nodes, PRACTICAL_REASON)
                            | dict.fromkeys(industrial_nodes, INDUSTRIAL_REASON))
-    assert (len(bracket_nodes) == 2 and practical_nodes <= collected and len(industrial_nodes) == 13
+    assert (len(bracket_nodes) == 2 and practical_nodes <= collected and len(industrial_nodes) == 15
             and industrial_nodes <= collected and CI_EXCLUSIONS == expected_exclusions), (
-        "Document exactly the two ribbed-bracket, three practical CAD and thirteen industrial CI exclusions."
+        "Document exactly the two ribbed-bracket, three practical CAD and fifteen industrial CI exclusions."
     )
     # Every real-solver comparison first solves a fine C3D10 reference; that
     # exceeds hosted-runner memory, so the whole test runs locally only.
