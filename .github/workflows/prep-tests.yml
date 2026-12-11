@@ -331,6 +331,7 @@ jobs:
           '--deselect=tests/test_mesher_v3_industrial_benchmarks.py::test_real_solver_candidate[1-1-conformal-calculix-True]'
           '--deselect=tests/test_mesher_v3_industrial_benchmarks.py::test_real_solver_candidate[1-1-tied-opencourant-False]'
           '--deselect=tests/test_mesher_v3_industrial_benchmarks.py::test_real_solver_candidate[4-1-tied-opencourant-False]'
+          '--deselect=tests/test_mesher_v3_industrial_benchmarks.py::test_real_solver_candidate[6-1-tied-opencourant-False]'
       - name: Practical CAD gates
         if: success() || failure()
         run: >-

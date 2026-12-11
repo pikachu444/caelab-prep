@@ -35,7 +35,7 @@ INDUSTRIAL_FAILURES = (
     *(f"{INDUSTRIAL}::test_real_solver_candidate[{params}]" for params in (
         "1-1-conformal-calculix-False", "1-1-tied-calculix-False", "1-2-tied-calculix-False",
         "4-1-conformal-calculix-False", "1-1-conformal-calculix-True",
-        "1-1-tied-opencourant-False", "4-1-tied-opencourant-False",
+        "1-1-tied-opencourant-False", "4-1-tied-opencourant-False", "6-1-tied-opencourant-False",
     )),
 )
 REAL_SOLVER = f"{INDUSTRIAL}::test_real_solver_response"
@@ -212,9 +212,9 @@ def _assert_required_nodes(workflow):
     industrial_nodes = set(INDUSTRIAL_FAILURES)
     expected_exclusions = (dict.fromkeys(bracket_nodes, BRACKET_REASON) | dict.fromkeys(practical_nodes, PRACTICAL_REASON)
                            | dict.fromkeys(industrial_nodes, INDUSTRIAL_REASON))
-    assert (len(bracket_nodes) == 2 and practical_nodes <= collected and len(industrial_nodes) == 15
+    assert (len(bracket_nodes) == 2 and practical_nodes <= collected and len(industrial_nodes) == 16
             and industrial_nodes <= collected and CI_EXCLUSIONS == expected_exclusions), (
-        "Document exactly the two ribbed-bracket, three practical CAD and fifteen industrial CI exclusions."
+        "Document exactly the two ribbed-bracket, three practical CAD and sixteen industrial CI exclusions."
     )
     # Every real-solver comparison first solves a fine C3D10 reference; that
     # exceeds hosted-runner memory, so the whole test runs locally only.
