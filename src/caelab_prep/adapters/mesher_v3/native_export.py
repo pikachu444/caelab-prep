@@ -108,11 +108,13 @@ def create_result(
         raise PrepError("invalid_candidate", "Invalid node table in the final model.")
     blocks = []
     for _, entity in model.getEntities(dim):
-        groups = model.getPhysicalGroupsForEntity(dim, entity)
-        if len(groups) > 1:
-            raise PrepError("invalid_candidate", f"Ambiguous part membership on entity {entity}.")
-        part = int(groups[0]) if len(groups) else int(entity)
         kinds, ids, connectivity = model.mesh.getElements(dim, entity)
+        if not len(kinds):
+            continue
+        groups = model.getPhysicalGroupsForEntity(dim, entity)
+        if len(groups) != 1:
+            raise PrepError("invalid_candidate", f"Meshed entity {entity} must belong to exactly one physical part.")
+        part = int(groups[0])
         for k, eids, nodes in zip(kinds, ids, connectivity, strict=True):
             kind = int(k)
             if kind not in CALCULIX_ELEMENT_TYPES or (solver_target == "opencourant" and kind not in _RAD):

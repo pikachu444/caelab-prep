@@ -436,7 +436,7 @@ caelab-prep export-calculix path/to/metadata.json --output mesh.inc
 caelab-prep export-calculix path/to/candidate.msh --output v3-mesh.inc
 ```
 
-원본 길이 단위가 미정일 때는 `--length-unit mm`처럼 실제 단위를 지정합니다. V3의 좌표 단위는 mm이며, 내보내기는 좌표에 배율을 적용하지 않습니다. `--overwrite`는 기존 출력에 사용할 수 있습니다. 원본 메시와 후보 자산은 보호합니다. CLI는 출력 경로와 요소가 있는 부품의 UUID별 `part_elsets`를 JSON으로 반환합니다.
+원본 길이 단위가 미정일 때는 `--length-unit mm`처럼 실제 단위를 지정합니다. V3의 좌표 단위는 mm이며, 내보내기는 좌표에 배율을 적용하지 않습니다. `--overwrite`는 기존 출력에 사용할 수 있습니다. 원본 CAD, 원본 메시와 후보 자산은 보호합니다. CLI는 출력 경로와 요소가 있는 부품의 UUID별 `part_elsets`를 JSON으로 반환합니다.
 
 ```python
 from caelab_prep.application.mesh_candidates import read_mesh_candidate
@@ -449,6 +449,8 @@ v3_part_elsets = write_calculix_mesh_include(read_mesh_v3("path/to/candidate.msh
 ```
 
 Python 함수는 생성 후보, `NativeMesh`, Mesher V3 결과를 받습니다. C3D4/C3D6/C3D8/C3D10/C3D15/C3D20과 S3/S4/S6/S8의 절점 ID와 요소 ID를 보존합니다. V3의 기존 `MeshResult.write_calculix`도 같은 writer를 사용하며 `ALLN`과 `P<part>` 이름을 제공합니다. V3 MSH에 저장된 타이의 보조 절점과 주 면을 그대로 읽습니다. 자체 주 면에 속한 보조 절점이나 둘 이상의 타이에 배정된 보조 절점이 있으면 출력을 거부합니다. 내장 인터페이스 정보가 없는 이전 V3 MSH는 원본 CAD에서 다시 생성해야 합니다.
+
+기존 `metadata.json` 후보에서 채택 품질 지표가 지원하지 않는 출력 요소는 Gmsh의 Jacobian 하한이 양수여야 합니다. V3 MSH를 다시 열 때 요소가 있는 각 엔티티는 물리 그룹 하나에 속해야 합니다. 솔리드 메시 체적은 생성 시와 같은 적분으로 복원하므로 OpenCourant의 기본 하중 램프가 유지됩니다.
 
 실행 덱은 `*INCLUDE,INPUT=mesh.inc`와 해당 ELSET을 사용해 재료·단면·구속·하중·스텝을 정의합니다.
 

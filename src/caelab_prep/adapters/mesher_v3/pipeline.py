@@ -1,7 +1,7 @@
 """From immutable STEP to an audited, exclusively published MSH 4.1."""
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 from math import isfinite
 from numbers import Real
@@ -91,6 +91,7 @@ def _candidate_attributes(solver_target, ties):
 
 def read_result(msh_path):
     from .native_export import TieSurface, create_result
+    from .quality_audit import mesh_volume_from_model
 
     path = Path(msh_path).expanduser().resolve()
     digest = _sha(path)
@@ -120,6 +121,7 @@ def read_result(msh_path):
                                 for p in parts):
                 raise PrepError("invalid_candidate", "The V3 mesh has invalid physical part groups.")
             result = create_result(gmsh, path, target, parts, (), ties, source_digest=digest)
+            result = replace(result, mesh_volume=mesh_volume_from_model(gmsh))
         except PrepError:
             raise
         except Exception as exc:

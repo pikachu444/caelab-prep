@@ -10,6 +10,7 @@ from numbers import Integral
 import os
 from pathlib import Path
 from shutil import copyfileobj
+import sys
 from tempfile import TemporaryDirectory
 
 from ..cae_core.errors import PrepError
@@ -183,6 +184,28 @@ def _write_calculix_records(stream, nodes, blocks, ties, *, length_unit, node_se
         stream.write(f"*TIE,NAME=T{i}\nSL{i},MS{i}\n")
 
 
+def _rename_noreplace(source, destination):
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    src, dst = os.fsencode(source), os.fsencode(destination)
+    if sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
+        rename = libc.renameat2
+        rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        at_fdcwd, rename_noreplace = -100, 1
+        status = rename(at_fdcwd, src, at_fdcwd, dst, rename_noreplace)
+    elif sys.platform == "darwin" and hasattr(libc, "renamex_np"):
+        rename = libc.renamex_np
+        rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+        rename_excl = 0x00000004
+        status = rename(src, dst, rename_excl)
+    else:
+        raise OSError(errno.ENOTSUP, "Atomic exclusive rename is unavailable.", destination)
+    if status != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), destination)
+
+
 def _publish_new_file(staged, path):
     # Windows rename is exclusive on the destination, including on FAT/exFAT.
     if os.name == "nt":
@@ -194,14 +217,11 @@ def _publish_new_file(staged, path):
     except OSError as exc:
         if exc.errno not in (errno.EOPNOTSUPP, errno.ENOSYS, errno.EPERM):
             raise
-    with staged.open("rb") as source:
-        stream = path.open("xb")
-        try:
-            with stream:
-                copyfileobj(source, stream)
-        except BaseException:
-            path.unlink()
-            raise
+    with TemporaryDirectory(dir=path.parent, prefix=".ccx-publish-") as temporary:
+        copy = Path(temporary) / path.name
+        with staged.open("rb") as source, copy.open("xb") as stream:
+            copyfileobj(source, stream)
+        _rename_noreplace(copy, path)
 
 
 def write_calculix_mesh_include(
@@ -219,17 +239,20 @@ def write_calculix_mesh_include(
     """
     path = Path(destination).expanduser()
     resolved = path.resolve()
-    msh_path = getattr(candidate, "msh_path", None)
-    if msh_path is not None and resolved == Path(msh_path).resolve():
+    source_paths = (getattr(candidate, "msh_path", None), getattr(candidate, "original_source_path", None))
+    if any(source and resolved == Path(source).resolve() for source in source_paths):
         raise PrepError("invalid_request", "The destination must differ from the source mesh assets.")
     if isinstance(candidate, NativeMesh):
         mesh = candidate
         if length_unit is not None and length_unit != mesh.length_unit:
             raise PrepError("unit_mismatch", "Changing the declared unit requires coordinate conversion.")
     elif isinstance(candidate, MeshCandidate):
-        # Retain measured geometry failures. The CalculiX profile checks
-        # families that the legacy adoption quality metric does not cover.
-        mesh = candidate._to_native_mesh(length_unit=length_unit, unsupported_ids=())
+        # Boundary facets aren't exported as solid elements. For each exported
+        # cell outside the legacy metric, require a positive SDK Jacobian bound.
+        unchecked = set(candidate.quality.unsupported_ids) - set(candidate.positive_jacobian_ids)
+        unsupported = tuple(cell.id for cell in candidate.cells
+                            if cell.dimension == candidate.dimension and cell.id in unchecked)
+        mesh = candidate._to_native_mesh(length_unit=length_unit, unsupported_ids=unsupported)
     elif length_unit is None:
         mesh = candidate.to_native_mesh()
     else:

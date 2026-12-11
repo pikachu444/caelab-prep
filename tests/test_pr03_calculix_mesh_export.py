@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import gmsh
 import numpy as np
@@ -20,8 +21,9 @@ from caelab_prep.adapters.mesher_v3.native_export import ElementBlock, MeshResul
 from caelab_prep.application.mesh_candidates import (
     MeshNode, MeshPart, NativeMesh, PhysicalMeshCell, TieSurface, read_mesh_candidate,
 )
+from caelab_prep.application import mesher_solver_gate
 from caelab_prep.application.mesher_solver_gate import write_calculix_mesh_include
-from caelab_prep.application.mesher_v3 import generate_mesh_v3
+from caelab_prep.application.mesher_v3 import generate_mesh_v3, read_mesh_v3
 from caelab_prep.cae_core.errors import PrepError
 
 
@@ -127,6 +129,38 @@ def test_new_include_does_not_require_hard_links(tmp_path, tet4, monkeypatch):
     assert path.read_bytes() == original
 
 
+@pytest.mark.parametrize("collision", [False, True])
+def test_posix_copy_publishes_complete_file_exclusively(tmp_path, tet4, monkeypatch, collision):
+    path = tmp_path / "mesh.inc"
+
+    def no_links(*args):
+        raise OSError(errno.EOPNOTSUPP, "Filesystem has no hard links")
+
+    def copy(source, target):
+        target.write(source.read(5))
+        target.flush()
+        assert not path.exists()
+        if collision:
+            path.write_bytes(b"concurrent output")
+        target.write(source.read())
+
+    monkeypatch.setattr(mesher_solver_gate, "copyfileobj", copy)
+    if os.name == "posix":
+        monkeypatch.setattr(os, "link", no_links)
+    else:
+        # Exercise the POSIX copy on Windows with an exclusive publish operation.
+        monkeypatch.setattr(mesher_solver_gate, "os", SimpleNamespace(name="posix", link=no_links))
+        monkeypatch.setattr(mesher_solver_gate, "_rename_noreplace", os.link)
+    if collision:
+        with pytest.raises(FileExistsError):
+            write_calculix_mesh_include(tet4, path)
+        assert path.read_bytes() == b"concurrent output"
+    else:
+        write_calculix_mesh_include(tet4, path)
+        assert path.read_bytes().endswith(b"41,1,2,3,4\n")
+    assert list(tmp_path.iterdir()) == [path]
+
+
 @pytest.mark.parametrize("error", ["duplicate-node", "nonfinite", "coalesced", "duplicate-element",
                                    "unknown-node", "invalid-id", "ambiguous-part", "unsupported"])
 def test_invalid_mesh_leaves_the_destination_intact(tmp_path, tet4, error):
@@ -222,12 +256,12 @@ def test_v3_writer_validates_native_blocks_before_publishing(tmp_path, tet4, err
     assert list(tmp_path.iterdir()) == []
 
 
-def _write_step(step, *, two_parts=False):
+def _write_step(step, *, two_parts=False, length=1):
     gmsh.initialize(readConfigFiles=False)
     try:
         gmsh.option.setNumber("General.Terminal", 0)
         gmsh.model.add("block")
-        gmsh.model.occ.addBox(0, 0, 0, 1, 1, 1)
+        gmsh.model.occ.addBox(0, 0, 0, length, 1, 1)
         if two_parts:
             gmsh.model.occ.addBox(1, 0, 0, 1, 1, 1)
         gmsh.model.occ.synchronize()
@@ -262,6 +296,44 @@ def test_export_cli_reopens_a_real_v3_candidate(tmp_path, mode):
     assert result.msh_path.read_bytes() == original
 
 
+def test_v3_reopen_rejects_ungrouped_volume_with_matching_entity_tag(tmp_path):
+    path = tmp_path / "ungrouped.msh"
+    gmsh.initialize(readConfigFiles=False)
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.add("volumes")
+        ungrouped = gmsh.model.occ.addBox(0, 0, 0, 1, 1, 1)
+        grouped = gmsh.model.occ.addBox(2, 0, 0, 1, 1, 1)
+        gmsh.model.occ.synchronize()
+        gmsh.model.addPhysicalGroup(3, [grouped], ungrouped, f"Part_{ungrouped}")
+        gmsh.model.mesh.generate(3)
+        gmsh.option.setNumber("Mesh.Binary", 1)
+        gmsh.option.setNumber("Mesh.SaveAll", 1)
+        gmsh.model.setAttribute("CAELabV3", ['{"version":1,"solver_target":"calculix","ties":[]}'])
+        gmsh.write(str(path))
+    finally:
+        gmsh.finalize()
+    with pytest.raises(PrepError, match="exactly one physical part"):
+        read_mesh_v3(path)
+
+
+def test_v3_reopen_preserves_default_opencourant_ramp(tmp_path):
+    step = tmp_path / "beam.step"
+    _write_step(step, length=12)
+    result = generate_mesh_v3(step, tmp_path / "v3", 0.5, solver_target="opencourant")
+    x = result.xyz[:, 0]
+    supports = tuple(map(int, result.node_tags[x == x.min()]))
+    load_node = int(result.node_tags[x.argmax()])
+    options = dict(support_nodes={"fixed": supports}, nodal_forces={load_node: (0, 0, -5)},
+                   young_modulus=210000, poisson_ratio=0.3, mass_density=7.8e-9)
+    original = result.export_analysis(tmp_path / "original", **options)
+    reopened = read_mesh_v3(result.msh_path)
+    exported = reopened.export_analysis(tmp_path / "reopened", **options)
+    assert exported.with_name("model_0001.rad").read_bytes() == original.with_name("model_0001.rad").read_bytes()
+    assert exported.read_bytes() == original.read_bytes()
+    assert reopened.mesh_volume == result.mesh_volume > 0
+
+
 @pytest.mark.parametrize("structured,keyword", [(False, "C3D10"), (True, "C3D20")])
 def test_export_reads_generated_quadratic_metadata(tmp_path, structured, keyword):
     step = tmp_path / "block.step"
@@ -275,6 +347,43 @@ def test_export_reads_generated_quadratic_metadata(tmp_path, structured, keyword
     assert f"*ELEMENT,TYPE={keyword},ELSET=PART_1\n" in output.read_text("ascii")
     with pytest.raises(PrepError, match="poor-quality elements"):
         candidate.to_native_mesh()
+
+
+@pytest.mark.parametrize("structured,element_type", [(False, 11), (True, 17)], ids=["Tet10", "Hex20"])
+def test_legacy_export_rejects_nonpositive_quadratic_jacobian(tmp_path, structured, element_type):
+    step = tmp_path / "block.step"
+    _write_step(step)
+    data = GmshBackend().generate(step, tmp_path / "generated", 0.5, dimension=3,
+                                  structured_blocks=structured, element_order=2)
+    msh = Path(data["assets"]["msh"])
+    gmsh.initialize(readConfigFiles=False)
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.open(str(msh))
+        mesh = gmsh.model.mesh
+        elements, connectivity = mesh.getElementsByType(element_type)
+        a, b = map(int, connectivity[:2])
+        a_xyz, a_params, _, _ = mesh.getNode(a)
+        b_xyz, b_params, _, _ = mesh.getNode(b)
+        mesh.setNode(a, b_xyz, a_params)
+        mesh.setNode(b, a_xyz, b_params)
+        assert mesh.getElementQualities(elements[:1], "minDetJac")[0] < 0
+        gmsh.option.setNumber("Mesh.Binary", 1)
+        gmsh.option.setNumber("Mesh.SaveAll", 1)
+        gmsh.write(str(msh))
+    finally:
+        gmsh.finalize()
+    for node, new_xyz in ((a, b_xyz), (b, a_xyz)):
+        i = data["mesh"]["nodes"]["ids"].index(node)
+        data["mesh"]["nodes"]["coordinates"][i] = new_xyz.tolist()
+    metadata = Path(data["assets"]["metadata"])
+    metadata.write_text(json.dumps(data), encoding="utf-8")
+    candidate = read_mesh_candidate(metadata)
+    output = tmp_path / "mesh.inc"
+    with pytest.raises(PrepError, match="poor-quality elements") as error:
+        write_calculix_mesh_include(candidate, output)
+    assert int(elements[0]) in error.value.details["element_ids"]
+    assert not output.exists()
 
 
 def test_export_cli_reads_persisted_mesh_and_requires_explicit_overwrite(tmp_path):
@@ -302,6 +411,23 @@ def test_export_cli_reads_persisted_mesh_and_requires_explicit_overwrite(tmp_pat
     assert output.read_bytes() == exported
     assert run(metadata, "--overwrite")[0] == 1
     assert metadata.read_bytes() == original
+
+
+def test_legacy_export_cannot_overwrite_original_step(tmp_path):
+    step = tmp_path / "block.step"
+    _write_step(step)
+    data = GmshBackend().generate(step, tmp_path / "generated", 0.5, dimension=3)
+    original = step.read_bytes()
+    process = subprocess.run(
+        [sys.executable, "-m", "caelab_prep.cli", "export-calculix", data["assets"]["metadata"],
+         "--output", str(step), "--overwrite"], capture_output=True, text=True, timeout=60,
+    )
+    assert process.returncode == 1, process.stdout + process.stderr
+    assert json.loads(process.stdout)["error"]["code"] == "invalid_request"
+    assert step.read_bytes() == original
+    candidate = read_mesh_candidate(data["assets"]["metadata"])
+    with pytest.raises(PrepError, match="destination must differ"):
+        write_calculix_mesh_include(candidate.to_native_mesh(), step, overwrite=True)
 
 
 @pytest.mark.parametrize("kind,name,dimension,order,connectivity", [FAMILIES[6], FAMILIES[8]],
