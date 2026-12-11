@@ -2,6 +2,11 @@
 
 실행 순서는 [단계 계획 앞부분](docs/execution-stages.md#execution-order)을 따릅니다. 첫 코드는 D03 표시 갱신이며 D23/D38의 기존 과업 확인, D24/D25 성능·편집 확대, D26–D31 메시·8제품 후속, D19 재료 적용, D33/D34/D36 실제 환경·전체 인수까지 이어갑니다. 이 문서의 N01–N26 상태와 7/16/3 분류는 유지합니다.
 
+## v1.0 결정 반영 — CalculiX 경로(`WB-09`)·라이선스(`WB-17`) — 2026-12-12
+
+- `WB-09` v1.0 결정에 따라 Prep 메시의 CalculiX 전달은 헤드리스 `export-calculix`(CLI·Python)만 공식 경로로 둡니다. V3 메시 재열기와 결과 객체의 `write_calculix`는 같은 `_write_calculix_records` writer를 씁니다(Wave 3A). 화면의 PrePoMax 연동은 v1.1에서 C3D8I/C3D20R 지원, CAD 경계면 `*SURFACE`/`*NSET`, 실제 PrePoMax 가져오기→하중·구속→풀이 검증, 산업 벤치마크 실패 해소를 충족한 뒤 엽니다.
+- 저장소를 Apache License 2.0으로 지정했습니다. `LICENSE`·`NOTICE`를 추가하고 패키지 메타데이터(`License-Expression: Apache-2.0`)와 휠에 포함했습니다. Gmsh·PySide6·VTK 등은 [제3자 고지](THIRD_PARTY.md)의 각 라이선스를 따릅니다.
+
 ## Wave 3A — 헤드리스 CalculiX 메시와 CI 시험 범위
 
 - [PR-03 #90](https://github.com/pikachu444/caelab-prep/issues/90), [WB-09 결정](https://github.com/pikachu444/caelab-workbench/issues/127#issuecomment-7477150487). `c0aacb0` 작업 트리의 검토 수정으로 CLI `export-calculix`와 Python에서 V3 `candidate.msh`의 부품과 타이를 다시 읽을 수 있습니다. 생성 후보 `metadata.json`의 Hex20·Tet10도 include로 출력합니다. V3 해석 덱의 실수 출력, 원본 보호, 발행된 ELSET만 반환하는 계약과 타이 보조 절점 검사를 복구했습니다. [공용 CalculiX writer](src/caelab_prep/application/mesher_solver_gate.py) · [Python과 CLI 사용법](docs/usage.md#calculix-mesh-export). v1.0 대화형 CalculiX 작업은 PrePoMax에서 진행합니다.

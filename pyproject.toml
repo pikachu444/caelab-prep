@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=70.1", "cmake>=3.18"]
+requires = ["setuptools>=77", "cmake>=3.18"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,6 +7,8 @@ name = "caelab-prep"
 version = "0.1.0"
 description = "Independent CAE document and command foundation with a native Radioss editor"
 requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 dependencies = []
 
 [project.optional-dependencies]
