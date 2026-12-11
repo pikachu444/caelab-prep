@@ -221,15 +221,29 @@ def _integrate_volumes(relative, rule):
     return volumes
 
 
-def mesh_volume_from_model(gmsh):
-    if gmsh.model.getDimension() != 3:
-        return 0.0
+def audit_reopened_model(gmsh):
+    """Check quadratic Jacobian signs across each cell and recover solid volume."""
+    dimension = gmsh.model.getDimension()
     mesh = gmsh.model.mesh
-    tags, xyz = point_table(gmsh)
-    kinds, _, node_blocks = mesh.getElements(3)
+    if dimension == 3:
+        tags, xyz = point_table(gmsh)
+    kinds, element_blocks, node_blocks = mesh.getElements(dimension)
     total_volume = 0.0
-    for kind, flat in zip(kinds, node_blocks, strict=True):
+    for kind, ids, flat in zip(kinds, element_blocks, node_blocks, strict=True):
         _, _, order, width, _, _ = mesh.getElementProperties(kind)
+        if order == 2:
+            # Gmsh bounds the signed polynomial Jacobian over the full cell,
+            # covering both interpolation nodes and integration points.
+            low = mesh.getElementQualities(ids, "minDetJac")
+            high = mesh.getElementQualities(ids, "maxDetJac")
+            valid = np.isfinite(low) & np.isfinite(high) & (low > 0) & (low <= high)
+            if not valid.all():
+                first = np.flatnonzero(~valid)[0]
+                minimum = float(low[first]) if np.isfinite(low[first]) else None
+                raise quality_error("Invalid quadratic element Jacobian",
+                                    element_id=int(ids[first]), minimum=minimum)
+        if dimension != 3:
+            continue
         rule = _volume_quadrature(mesh, kind, order, width)
         conn = point_indices(tags, np.asarray(flat).reshape(-1, width))
         for first in range(0, len(conn), 8192):

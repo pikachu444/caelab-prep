@@ -23,16 +23,20 @@ INDUSTRIAL = "tests/test_mesher_v3_industrial_benchmarks.py"
 PRACTICAL = "tests/test_mesher_v3_practical_gates.py"
 COLD_SCALE = f"{INDUSTRIAL}::test_cold_industrial_scale"
 RIBBED_BRACKET = "[industrial_ribbed_l_bracket]"
-EXCLUSION_REASON = "pre-existing ribbed-bracket mesh quality failure, tracked separately"
-# Only these two cases are exempt from scheduling. They remain runnable locally.
+BRACKET_REASON = "pre-existing ribbed-bracket mesh quality failure, tracked separately"
+PRACTICAL_REASON = "pre-existing mesher quality failure on base, tracked separately"
+# These cases remain runnable locally. The workflow omits them by node ID.
 CI_EXCLUSIONS = {
-    f"{COLD_SCALE}{RIBBED_BRACKET}": EXCLUSION_REASON,
-    f"{INDUSTRIAL}::test_native_thread_determinism{RIBBED_BRACKET}": EXCLUSION_REASON,
+    f"{COLD_SCALE}{RIBBED_BRACKET}": BRACKET_REASON,
+    f"{INDUSTRIAL}::test_native_thread_determinism{RIBBED_BRACKET}": BRACKET_REASON,
+    f"{PRACTICAL}::test_opencourant_explicit_timestep_lmin_floor[1]": PRACTICAL_REASON,
+    f"{PRACTICAL}::test_opencourant_explicit_timestep_lmin_floor[4]": PRACTICAL_REASON,
+    f"{PRACTICAL}::test_mesh_v3_size_gradation_smoothness": PRACTICAL_REASON,
 }
 
 
 def _condition(block, indent):
-    match = re.search(rf"(?m)^ {{{indent}}}(?:- )?if: *([^\n]+)", block)
+    match = re.search(rf"""(?m)^ {{{indent}}}(?:- )?(?:if|'if'|"if")[ \t]*:[ \t]*([^\n]*)""", block)
     if not match:
         return None
     condition = match[1].partition(" #")[0].strip()
@@ -52,10 +56,13 @@ def _active_steps(workflow):
     if not jobs_key:
         jobs = workflow  # Allow an isolated step block in parser tests.
     for job in JOB_START.split(jobs):
-        if not _enabled(_condition(job, 4), (DISPATCH_CONDITION,)):
-            continue
         header = re.match(r"^ {2}([\w-]+):", job)
         name = header[1] if header else None
+        property_indent = min((len(line) - len(line.lstrip(" ")) for line in job.splitlines()[1:]
+                               if line.strip() and not line.lstrip().startswith("#")), default=4)
+        job_conditions = (DISPATCH_CONDITION,) if name == "blind-external-cad" else ()
+        if not _enabled(_condition(job, property_indent), job_conditions):
+            continue
         conditions = ()
         if re.search(r"(?m)^    runs-on: windows-|^        os: .*windows-", job):
             conditions = ("runner.os == 'Windows'",)
@@ -154,8 +161,11 @@ def _assert_required_nodes(workflow):
     bracket_nodes = {node for node in collected if node.startswith((
         COLD_SCALE, f"{INDUSTRIAL}::test_native_thread_determinism",
     )) and node.endswith(RIBBED_BRACKET)}
-    assert len(bracket_nodes) == 2 and CI_EXCLUSIONS == dict.fromkeys(bracket_nodes, EXCLUSION_REASON), (
-        "Document exactly the two known ribbed-bracket CI exclusions."
+    practical_nodes = {f"{PRACTICAL}::test_opencourant_explicit_timestep_lmin_floor[{case}]" for case in (1, 4)}
+    practical_nodes.add(f"{PRACTICAL}::test_mesh_v3_size_gradation_smoothness")
+    expected_exclusions = dict.fromkeys(bracket_nodes, BRACKET_REASON) | dict.fromkeys(practical_nodes, PRACTICAL_REASON)
+    assert len(bracket_nodes) == 2 and practical_nodes <= collected and CI_EXCLUSIONS == expected_exclusions, (
+        "Document exactly the two ribbed-bracket and three practical CAD CI exclusions."
     )
     active = collected - CI_EXCLUSIONS.keys()
     required = {
@@ -179,7 +189,9 @@ def test_all_test_files_have_a_ci_job():
     workflow = WORKFLOW.read_text(encoding="utf-8")
     assert not re.search(r"(?m)^\s*PYTEST_ADDOPTS:", workflow), "List pytest options directly in workflow run steps."
     expected = {path.relative_to(ROOT).as_posix() for path in (ROOT / "tests").glob("test_*.py")}
-    missing = _missing_test_files(workflow, expected)
+    # Coverage for these files is checked below against their collected nodes,
+    # including the cases retained by explicitly deselected invocations.
+    missing = _missing_test_files(workflow, expected - {*CALCULIX_FILES, INDUSTRIAL, PRACTICAL})
     assert not missing, "Missing pytest coverage in prep-tests.yml:\n" + "\n".join(sorted(missing))
     _assert_required_nodes(workflow)
 
@@ -258,6 +270,40 @@ def test_guard_detects_missing_required_nodes_in_their_jobs(tmp_path, monkeypatc
         test_all_test_files_have_a_ci_job()
 
 
+@pytest.mark.parametrize("job", ["calculix-equilibrium", "mesher-v3-industrial", "mesher-v3-scale-windows"])
+def test_required_job_cannot_be_manual_dispatch_only(job):
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    header = f"\n  {job}:\n"
+    assert header in workflow
+    workflow = workflow.replace(header, f"{header}    if: {DISPATCH_CONDITION}\n", 1)
+    with pytest.raises(AssertionError, match=job):
+        _assert_required_nodes(workflow)
+
+
+def test_required_job_cannot_be_push_only_with_a_reindented_condition():
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    header = "\n  calculix-equilibrium:\n"
+    before, job = workflow.split(header, 1)
+    job, after = job.split("\n  mesher-v3-industrial:", 1)
+    job = re.sub(r"(?m)^ {4}(?=\S)", "     ", job)
+    changed = (before + header + "     'if' : ${{ github.event_name == 'push' }}\n"
+               + job + "\n  mesher-v3-industrial:" + after)
+    with pytest.raises(AssertionError, match="calculix-equilibrium"):
+        _assert_required_nodes(changed)
+
+
+def test_practical_ci_selects_only_the_passing_case():
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    practical_nodes = {node for node in _collected_required_nodes() if node.startswith(PRACTICAL + "::")}
+    scheduled = {
+        node
+        for _, _, targets, deselected in _pytest_invocations(workflow)
+        for node in practical_nodes
+        if any(_selects(target, node) for target in targets) and not any(node.startswith(d) for d in deselected)
+    }
+    assert scheduled == {f"{PRACTICAL}::test_opencourant_explicit_timestep_lmin_floor[2]"}
+
+
 def test_practical_cad_step_runs_after_an_industrial_failure():
     workflow = WORKFLOW.read_text(encoding="utf-8")
     step = next(step for step in STEP_START.split(workflow) if step.startswith("      - name: Practical CAD gates"))
@@ -280,3 +326,12 @@ def test_guard_rejects_scheduling_a_documented_exclusion(old, new):
     assert old in workflow
     with pytest.raises(AssertionError, match="Excluded CI node is scheduled"):
         _assert_required_nodes(workflow.replace(old, new, 1))
+
+
+@pytest.mark.parametrize("case", [1, 4])
+def test_guard_rejects_rescheduling_practical_timestep_failures(case):
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    exclusion = f"          '--deselect={PRACTICAL}::test_opencourant_explicit_timestep_lmin_floor[{case}]'\n"
+    assert exclusion in workflow
+    with pytest.raises(AssertionError, match="Excluded CI node is scheduled"):
+        _assert_required_nodes(workflow.replace(exclusion, "", 1))

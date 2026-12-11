@@ -18,6 +18,9 @@ from .mesh_candidates import MeshCandidate, NativeMesh, PHYSICAL_FAMILIES
 from .tet10_geometry import native_tet10_nodes
 
 
+# V3 imports these CAD formats through Gmsh OCC without a format override.
+_V3_CAD_EXTENSIONS = (".step", ".stp", ".brep", ".iges", ".igs")
+
 # (Gmsh type, dimension, order, full node count). The tested OpenCourant wedge
 # keyword selects a thick shell, so an ordinary wedge has no entry here.
 CALCULIX_ELEMENT_TYPES = {
@@ -259,6 +262,11 @@ def write_calculix_mesh_include(
         mesh = candidate.to_native_mesh(length_unit=length_unit)
     if any(resolved == Path(asset.path).resolve() for asset in mesh.assets):
         raise PrepError("invalid_request", "The destination must differ from the source mesh assets.")
+    if (overwrite and mesh.source_kind == "mesher_v3"
+            and any(p.name.lower().endswith(_V3_CAD_EXTENSIONS) for p in (path, resolved))):
+        # Persisted V3 meshes may have no CAD path. Protect CAD destinations
+        # without depending on where the mesh or original CAD is now stored.
+        raise PrepError("invalid_request", "V3 CalculiX export cannot overwrite a CAD destination.")
     part_sets = {part.uuid: f"PART_{index}" for index, part in enumerate(mesh.parts, 1) if part.element_ids}
     with TemporaryDirectory(dir=path.parent, prefix=".ccx-") as temporary:
         staged = Path(temporary) / "mesh.inc"

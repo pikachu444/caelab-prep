@@ -285,6 +285,10 @@ def test_export_cli_reopens_a_real_v3_candidate(tmp_path, mode):
     assert json.loads(process.stdout)["part_elsets"] == write_calculix_mesh_include(result, python_output)
     assert output.read_bytes() == python_output.read_bytes()
     assert (b"*TIE," in output.read_bytes()) == (mode == "tied")
+    output.write_bytes(b"old include")
+    process = subprocess.run([*command, "--overwrite"], capture_output=True, text=True, timeout=60)
+    assert process.returncode == 0, process.stdout + process.stderr
+    assert output.read_bytes() == python_output.read_bytes()
     original = result.msh_path.read_bytes()
     process = subprocess.run(
         [*command[:-1], str(result.msh_path), "--overwrite"], capture_output=True, text=True, timeout=60,
@@ -332,6 +336,54 @@ def test_v3_reopen_preserves_default_opencourant_ramp(tmp_path):
     assert exported.with_name("model_0001.rad").read_bytes() == original.with_name("model_0001.rad").read_bytes()
     assert exported.read_bytes() == original.read_bytes()
     assert reopened.mesh_volume == result.mesh_volume > 0
+
+
+def test_v3_reopen_rejects_folded_hex20_with_positive_volume(tmp_path):
+    step = tmp_path / "block.step"
+    _write_step(step)
+    generated = generate_mesh_v3(step, tmp_path / "v3", 1.0, order=2)
+    assert read_mesh_v3(generated.msh_path).mesh_volume == generated.mesh_volume
+    folded = tmp_path / "folded.msh"
+    gmsh.initialize(readConfigFiles=False)
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.open(str(generated.msh_path))
+        mesh = gmsh.model.mesh
+        elements, connectivity = mesh.getElementsByType(17)
+        bricks = connectivity.reshape(-1, 20)
+        brick = next(row for row in bricks if np.count_nonzero(bricks == row[8]) == 1)
+        start = mesh.getNode(int(brick[0]))[0]
+        end = mesh.getNode(int(brick[1]))[0]
+        mesh.setNode(int(brick[8]), start + 0.95 * (end - start), [])
+        nodes = mesh.getElementProperties(17)[4]
+        gauss, weights = mesh.getIntegrationPoints(17, "Gauss5")
+        nodal_det = mesh.getJacobians(17, nodes)[1]
+        gauss_det = mesh.getJacobians(17, gauss)[1]
+        assert nodal_det.min() < 0 and gauss_det.min() < 0
+        assert (gauss_det.reshape(len(elements), -1) @ weights).sum() == pytest.approx(generated.mesh_volume)
+        gmsh.option.setNumber("Mesh.Binary", 1)
+        gmsh.write(str(folded))
+    finally:
+        gmsh.finalize()
+    with pytest.raises(PrepError, match="Jacobian"):
+        read_mesh_v3(folded)
+
+
+@pytest.mark.parametrize("extension", [".step", ".stp", ".brep"])
+def test_v3_cli_refuses_to_overwrite_source_cad(tmp_path, extension):
+    step = tmp_path / ("block.brep" if extension == ".brep" else "block.step")
+    _write_step(step)
+    if extension == ".stp":
+        step = step.rename(step.with_suffix(extension))
+    generated = generate_mesh_v3(step, tmp_path / "v3", 1.0)
+    original = step.read_bytes()
+    process = subprocess.run(
+        [sys.executable, "-m", "caelab_prep.cli", "export-calculix", str(generated.msh_path),
+         "--output", str(step), "--overwrite"], capture_output=True, text=True, timeout=60,
+    )
+    assert process.returncode == 1, process.stdout + process.stderr
+    assert json.loads(process.stdout)["error"]["code"] == "invalid_request"
+    assert step.read_bytes() == original
 
 
 @pytest.mark.parametrize("structured,keyword", [(False, "C3D10"), (True, "C3D20")])
