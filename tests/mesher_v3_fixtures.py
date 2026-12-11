@@ -2348,7 +2348,7 @@ def crinkle_views(mesh, outdir, metrics=None):
     text_style.SetFontSize(19)
     text_style.SetColor(.10, .13, .16)
     annotation.SetPosition(24, 18)
-    renderer.AddActor2D(annotation)
+    renderer.AddViewProp(annotation)  # AddActor2D was removed in VTK 9.7
     center = np.array(grid.GetCenter())
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
