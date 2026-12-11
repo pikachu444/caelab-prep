@@ -78,3 +78,7 @@ python -m venv .venv
 [제품 목표](DESIGN.md#delivery-goals), [현재 코드 구조](ARCHITECTURE.md), [남은 작업과 완료 기준](CURRENT_STATE.md#remaining-work), [Workbench 소비자 경계](docs/workbench-reuse-plan.md)를 따릅니다. 공용 자산과 갤러리는 정식 개발 산출물이며 다른 제품이 생길 때까지 개발을 미루지 않습니다.
 
 [공용 기반 실행 계획](docs/shared-cae-foundation-plan.md), [GUI 비교 자료](docs/benchmarks/2026-10-30/README.md), [솔버 입력 자산](docs/solver-input-assets/2026-10-30/README.md), [메셔 실증 범위](docs/mesher-feasibility-roadmap.md)는 개발 근거입니다. 사용자 설치·실행 절차는 위 사용 가이드를 이용하세요.
+
+## 라이선스
+
+CAELab Prep은 [Apache License 2.0](LICENSE)으로 배포합니다([NOTICE](NOTICE)). Gmsh·PySide6·VTK 등 외부 구성 요소는 각자의 라이선스를 따르며 [제3자 고지](THIRD_PARTY.md)에 정리합니다.

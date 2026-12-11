@@ -140,7 +140,11 @@ def main():
     if subprocess.check_output(["git", "status", "--porcelain", "--", "scripts/packaging"], cwd=root, text=True).strip():
         parser.error("Commit packaging changes before building so tooling inputs have an exact SHA")
     sha = subprocess.check_output(["git", "rev-parse", f"{args.ref}^{{commit}}"], cwd=root, text=True).strip()
-    archive = subprocess.check_output(["git", "archive", sha, "src", "pyproject.toml", "THIRD_PARTY.md"], cwd=root)
+    # LICENSE and NOTICE travel with the snapshot whenever the ref has them (WB-17).
+    tracked = set(subprocess.check_output(["git", "ls-tree", "--name-only", sha, "--", "LICENSE", "NOTICE"],
+                                          cwd=root, text=True).split())
+    archive = subprocess.check_output(["git", "archive", sha, "src", "pyproject.toml", "THIRD_PARTY.md",
+                                       *sorted(tracked)], cwd=root)
     output.mkdir(parents=True)
     source = output / "source"
     source.mkdir()
