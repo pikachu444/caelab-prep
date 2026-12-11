@@ -6,7 +6,6 @@ constraint, loading and output cards in N, mm, Mg and seconds.
 
 from __future__ import annotations
 
-import os
 from collections import Counter, defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -14,28 +13,19 @@ from math import isfinite, pi, sqrt
 from numbers import Integral
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from uuid import UUID, uuid4, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import numpy as np
 
 from ...application.mesh_candidates import (
-    PHYSICAL_FAMILIES, CellInventory, MeshNode, MeshPart, NativeMesh, PhysicalMeshCell, TieSurface,
+    PHYSICAL_FAMILIES, AssetDigest, CellInventory, MeshNode, MeshPart, NativeMesh, PhysicalMeshCell, TieSurface,
+)
+from ...application.mesher_solver_gate import (
+    CALCULIX_ELEMENT_TYPES, GMSH_SLOTS_FROM_CALCULIX, _ccx_real, _publish_new_file, _write_calculix_records,
 )
 from ...cae_core.errors import PrepError
 from ...radioss import modeling as rad
 
-_CCX = {
-    2: "S3",
-    3: "S4",
-    4: "C3D4",
-    5: "C3D8",
-    6: "C3D6",
-    9: "S6",
-    11: "C3D10",
-    16: "S8",
-    17: "C3D20",
-    18: "C3D15",
-}
 _RAD = {2: "SH3N", 3: "SHELL", 4: "TETRA4", 5: "BRICK", 11: "TETRA10", 17: "BRIC20"}
 _SHELL = {2, 3, 9, 16}
 _TRI = ((0, 1), (1, 2), (2, 0))
@@ -50,14 +40,6 @@ _EDGES = {
 _HEX_FACES = ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7))
 
 
-# CCX input slots in neutral Gmsh order. Corners and shell midsides already agree.
-_NEUTRAL_SLOTS = {
-    11: (0, 1, 2, 3, 4, 5, 6, 7, 9, 8),
-    17: (0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 16, 9, 17, 10, 18, 19, 12, 15, 13, 14),
-    18: (0, 1, 2, 3, 4, 5, 6, 8, 12, 7, 13, 14, 9, 11, 10),
-}
-
-
 @dataclass(frozen=True)
 class ElementBlock:
     part: int
@@ -68,7 +50,7 @@ class ElementBlock:
 
 @contextmanager
 def _new_files(directory):
-    """Publish completed files exclusively. Roll back our links on collision."""
+    """Publish completed files exclusively. Roll back published files on collision."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=directory) as tmp:
@@ -78,7 +60,7 @@ def _new_files(directory):
         try:
             for source in sorted(stage.iterdir(), reverse=True):  # publish the Starter last
                 destination = directory / source.name
-                os.link(source, destination)
+                _publish_new_file(source, destination)
                 published.append(destination)
         except BaseException:
             for path in published:
@@ -111,6 +93,7 @@ def create_result(
     defeature_audit,
     ties=(),
     *,
+    source_digest,
     cad_volume=None,
     mesh_volume=None,
     min_scaled_jacobian=None,
@@ -125,14 +108,16 @@ def create_result(
         raise PrepError("invalid_candidate", "Invalid node table in the final model.")
     blocks = []
     for _, entity in model.getEntities(dim):
-        groups = model.getPhysicalGroupsForEntity(dim, entity)
-        if len(groups) > 1:
-            raise PrepError("invalid_candidate", f"Ambiguous part membership on entity {entity}.")
-        part = int(groups[0]) if len(groups) else int(entity)
         kinds, ids, connectivity = model.mesh.getElements(dim, entity)
+        if not len(kinds):
+            continue
+        groups = model.getPhysicalGroupsForEntity(dim, entity)
+        if len(groups) != 1:
+            raise PrepError("invalid_candidate", f"Meshed entity {entity} must belong to exactly one physical part.")
+        part = int(groups[0])
         for k, eids, nodes in zip(kinds, ids, connectivity, strict=True):
             kind = int(k)
-            if kind not in _CCX or (solver_target == "opencourant" and kind not in _RAD):
+            if kind not in CALCULIX_ELEMENT_TYPES or (solver_target == "opencourant" and kind not in _RAD):
                 raise PrepError("solver_element_unsupported", f"{solver_target} cannot export Gmsh {kind}.")
             properties = model.mesh.getElementProperties(kind)
             conn = nodes.reshape(len(eids), properties[3])
@@ -154,18 +139,20 @@ def create_result(
         cad_volume,
         mesh_volume,
         min_scaled_jacobian,
+        _identity=uuid5(NAMESPACE_URL, f"caelab:mesher-v3:{source_digest}"),
+        _source_asset=AssetDigest("msh", str(msh_path), source_digest),
     )
-
-
-def _ccx_real(number):
-    # CalculiX 2.21 reads at most 20 characters in each comma-delimited field.
-    value = format(number, ".16g")
-    return value if len(value) <= 20 else format(number, ".12e")
 
 
 def _write_rows(stream, rows, fmt):
     for start in range(0, len(rows), 8192):
         stream.writelines(fmt % tuple(row) for row in rows[start : start + 8192])
+
+
+def _calculix_rows(ids, connectivity):
+    for start in range(0, len(ids), 8192):
+        end = start + 8192
+        yield from ((eid, *row) for eid, row in zip(ids[start:end].tolist(), connectivity[start:end].tolist()))
 
 
 @dataclass(frozen=True)
@@ -182,6 +169,7 @@ class MeshResult:
     mesh_volume: float | None
     min_scaled_jacobian: float | None
     _identity: UUID = field(default_factory=uuid4, repr=False, compare=False)
+    _source_asset: AssetDigest | None = field(default=None, repr=False, compare=False)
 
     def to_native_mesh(self, *, length_unit=None) -> NativeMesh:
         """Snapshot the published physical mesh in the neutral DTO's Gmsh ordering."""
@@ -214,8 +202,8 @@ class MeshResult:
             key = (family.dimension, int(block.part))
             if key not in part_ids:
                 part_ids[key] = str(uuid5(self._identity, f"{family.dimension}:{block.part}"))
-            if block.kind in _NEUTRAL_SLOTS:
-                connectivity = connectivity[:, _NEUTRAL_SLOTS[block.kind]]
+            if block.kind in GMSH_SLOTS_FROM_CALCULIX:
+                connectivity = connectivity[:, GMSH_SLOTS_FROM_CALCULIX[block.kind]]
             for tag, row in zip(ids, connectivity):
                 eid, conn = int(tag), tuple(map(int, row))
                 if eid in element_types or len(set(conn)) != family.width or not node_ids.issuperset(conn):
@@ -250,7 +238,8 @@ class MeshResult:
             ties.append(TieSurface(tuple(map(int, slaves)), tuple((int(e), int(s)) for e, s in masters)))
         return NativeMesh(nodes, tuple(cells), parts, "mm", None, str(self._identity),
                           max(p.dimension for p in parts), inventory, 0,
-                          tuple(node.id for node in nodes if node.id not in used), (),
+                          tuple(node.id for node in nodes if node.id not in used),
+                          (self._source_asset,) if self._source_asset else (),
                           source_kind="mesher_v3", ties=tuple(ties))
 
     @property
@@ -260,26 +249,26 @@ class MeshResult:
         return "tied_inter_type2" if self.solver_target == "opencourant" else "tied_calculix"
 
     def _ccx_mesh(self, f):
-        f.write("*NODE,NSET=ALLN\n")
-        for tag, p in zip(self.node_tags, self.xyz, strict=True):
-            f.write(f"{tag}," + ",".join(map(_ccx_real, p)) + "\n")
-        for b in self.blocks:
-            f.write(f"*ELEMENT,TYPE={_CCX[b.kind]},ELSET=P{b.part}\n")
-            rows = np.column_stack((b.tags, b.nodes))
-            fields = ["%d"] * rows.shape[1]
-            # Input lines have at most 16 entries including the element ID.
-            fmt = ",".join(fields[:16])
-            if len(fields) > 16:
-                fmt += ",\n" + ",".join(fields[16:])
-            _write_rows(f, rows, fmt + "\n")
-        for i, tie in enumerate(self.ties, 1):
-            f.write(f"*NSET,NSET=SLN{i}\n")
-            for start in range(0, len(tie.slave_node_tags), 16):
-                f.write(",".join(map(str, tie.slave_node_tags[start : start + 16])) + "\n")
-            f.write(f"*SURFACE,NAME=SL{i},TYPE=NODE\nSLN{i}\n*SURFACE,NAME=MS{i},TYPE=ELEMENT\n")
-            for element, side in tie.master_element_sides:
-                f.write(f"{element},S{side}\n")
-            f.write(f"*TIE,NAME=T{i}\nSL{i},MS{i}\n")
+        tags, points = np.asarray(self.node_tags), np.asarray(self.xyz)
+        if (tags.ndim != 1 or not len(tags) or tags.dtype.kind not in "iu"
+                or points.shape != (len(tags), 3) or points.dtype.kind not in "fiu"):
+            raise PrepError("invalid_candidate", "Invalid V3 node table.")
+        blocks = []
+        for block in self.blocks:
+            if not isinstance(block.kind, Integral) or block.kind not in CALCULIX_ELEMENT_TYPES:
+                raise PrepError("solver_element_unsupported", f"CalculiX cannot export Gmsh {block.kind}.")
+            width = PHYSICAL_FAMILIES[block.kind].width
+            ids, connectivity = np.asarray(block.tags), np.asarray(block.nodes)
+            if (ids.ndim != 1 or not len(ids) or ids.dtype.kind not in "iu"
+                    or connectivity.shape != (len(ids), width) or connectivity.dtype.kind not in "iu"
+                    or isinstance(block.part, bool) or not isinstance(block.part, Integral) or block.part <= 0):
+                raise PrepError("invalid_candidate", "Invalid V3 element IDs, part or connectivity table.")
+            blocks.append((f"P{block.part}", CALCULIX_ELEMENT_TYPES[block.kind], width,
+                           _calculix_rows(ids, connectivity)))
+        if self.parts and {p.original_entity for p in self.parts} != {block.part for block in self.blocks}:
+            raise PrepError("invalid_candidate", "V3 part declarations disagree with element ownership.")
+        nodes = zip(tags.tolist(), points.tolist())
+        _write_calculix_records(f, nodes, blocks, self.ties, length_unit="mm", node_set="ALLN")
 
     def write_calculix(self, destination):
         path = Path(destination)
@@ -297,7 +286,7 @@ class MeshResult:
         for block in self.blocks:
             if block.kind not in _RAD:
                 raise PrepError(
-                    "solver_element_unsupported", f"OpenCourant cannot export {_CCX[block.kind]}."
+                    "solver_element_unsupported", f"OpenCourant cannot export {CALCULIX_ELEMENT_TYPES[block.kind]}."
                 )
             f.write(f"/{_RAD[block.kind]}/{block.part}\n")
             conn = block.nodes

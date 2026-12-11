@@ -206,6 +206,52 @@ def audit_incidence(gmsh, ties=(), *, check_cad=True):
                                 corners=width, missing=len(expected[width]-seen), extra=extra)
 
 
+def _volume_quadrature(mesh, kind, order, width):
+    local, weights = mesh.getIntegrationPoints(kind, "Gauss2" if order == 1 else "Gauss5")
+    _, gradients, _ = mesh.getBasisFunctions(kind, local, "GradLagrange")
+    return np.asarray(gradients).reshape(-1, width, 3), weights
+
+
+def _integrate_volumes(relative, rule):
+    gradients, weights = rule
+    jac = np.einsum("gnr,cnd->cgrd", gradients, relative, optimize=True)
+    volumes = np.linalg.det(jac) @ weights
+    if not np.isfinite(volumes).all() or np.any(volumes <= 0):
+        raise quality_error("Invalid solid volume")
+    return volumes
+
+
+def audit_reopened_model(gmsh):
+    """Check quadratic Jacobian signs across each cell and recover solid volume."""
+    dimension = gmsh.model.getDimension()
+    mesh = gmsh.model.mesh
+    if dimension == 3:
+        tags, xyz = point_table(gmsh)
+    kinds, element_blocks, node_blocks = mesh.getElements(dimension)
+    total_volume = 0.0
+    for kind, ids, flat in zip(kinds, element_blocks, node_blocks, strict=True):
+        _, _, order, width, _, _ = mesh.getElementProperties(kind)
+        if order == 2:
+            # Gmsh bounds the signed polynomial Jacobian over the full cell,
+            # covering both interpolation nodes and integration points.
+            low = mesh.getElementQualities(ids, "minDetJac")
+            high = mesh.getElementQualities(ids, "maxDetJac")
+            valid = np.isfinite(low) & np.isfinite(high) & (low > 0) & (low <= high)
+            if not valid.all():
+                first = np.flatnonzero(~valid)[0]
+                minimum = float(low[first]) if np.isfinite(low[first]) else None
+                raise quality_error("Invalid quadratic element Jacobian",
+                                    element_id=int(ids[first]), minimum=minimum)
+        if dimension != 3:
+            continue
+        rule = _volume_quadrature(mesh, kind, order, width)
+        conn = point_indices(tags, np.asarray(flat).reshape(-1, width))
+        for first in range(0, len(conn), 8192):
+            points = xyz[conn[first:first + 8192]]
+            total_volume += float(_integrate_volumes(points - points[:, :1], rule).sum())
+    return total_volume
+
+
 def audit_current_model(gmsh, solver_target, order, size):
     """Validate every published family, including actual native determinants."""
     from . import kernel_bridge
@@ -240,9 +286,7 @@ def audit_current_model(gmsh, solver_target, order, size):
         if components != 3 or orientations != 1:
             raise quality_error("Unsupported element basis", gmsh_type=int(kind))
         gradients = np.asarray(deriv).reshape(-1, width, 3)
-        local, weights = mesh.getIntegrationPoints(kind, "Gauss2" if order == 1 else "Gauss5")
-        _, differential, _ = mesh.getBasisFunctions(kind, local, "GradLagrange")
-        differential = np.asarray(differential).reshape(-1, width, 3)
+        volume_rule = _volume_quadrature(mesh, kind, order, width)
         frames = tuple(_corner_frames(np.asarray(ref).reshape(-1, 3)[:corners]))
         low, high = kernel_bridge.gauss_audit(xyz, conn, gradients)
         if np.any(low <= 0) or (order == 2 and np.any(low < .15 * high)):
@@ -265,10 +309,7 @@ def audit_current_model(gmsh, solver_target, order, size):
             # A corner triangulation changes the enclosed volume of warped
             # brick faces. Integrate the actual isoparametric mapping.
             relative = xyz[subset] - points[:, :1]
-            jac = np.einsum("gnr,cnd->cgrd", differential, relative, optimize=True)
-            volumes = np.linalg.det(jac) @ weights
-            if not np.isfinite(volumes).all() or np.any(volumes <= 0):
-                raise quality_error("Invalid solid volume")
+            volumes = _integrate_volumes(relative, volume_rule)
             if corners == 8:
                 center = np.stack((relative[:,[1,2,5,6]].sum(1)-relative[:,[0,3,4,7]].sum(1),
                                    relative[:,[2,3,6,7]].sum(1)-relative[:,[0,1,4,5]].sum(1),

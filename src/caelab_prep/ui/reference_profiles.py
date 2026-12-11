@@ -27,7 +27,9 @@ PROFILES = {
         "the working property dialog is provisional, not a verified visual reproduction. "
         "Prep material/section creation, assignment and cancellation are connected to shared commands. "
         "Those tasks still need a source-product run; library/contour images do not verify them. "
-        "CalculiX execution, PMX files and unit-expression parsing are not provided by this Prep view."),
+        "CalculiX execution, PMX files and unit-expression parsing are outside this Prep view. "
+        "PrePoMax remains the primary interactive CalculiX workflow in v1.0. "
+        "Prep exports mesh includes headlessly through Python or the export-calculix CLI."),
     "abaqus": ReferenceProfile("Abaqus/CAE", "2025 documentation", "tabs", "dialog", .21,
         ("AB01", "AB04", "AB06", "AB07", "AB23", "AB27", "AB29"),
         "Property module, tree double-click, grouped material dialog and tabular entry. "

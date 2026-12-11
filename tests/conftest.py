@@ -3,6 +3,19 @@
 import pytest
 
 
+def pytest_addoption(parser):
+    parser.addoption("--require-no-skips", action="store_true",
+                     help="Fail the test run if any test is skipped")
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if session.config.getoption("--require-no-skips") and exitstatus == pytest.ExitCode.OK:
+        reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+        if reporter.stats.get("skipped"):
+            reporter.write_sep("=", "Skipped tests are failures in this test run")
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
 @pytest.fixture(scope="session")
 def qt_app():
     # Import lazily: the document/CLI CI environment does not install Qt.

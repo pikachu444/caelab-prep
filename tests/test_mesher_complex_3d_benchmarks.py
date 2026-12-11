@@ -275,8 +275,8 @@ def test_bolted_assembly_interfaces_and_quality(tmp_path, policy):
 def test_bolted_assembly_ccx_equilibrium_control(tmp_path):
     import os
     import re
-    import shutil
     import subprocess
+    from calculix_runner import ccx_command
     from caelab_prep.adapters.gmsh_backend import GmshBackend
 
     path, volumes = _write_fixture("assembly", tmp_path)
@@ -305,22 +305,9 @@ def test_bolted_assembly_ccx_equilibrium_control(tmp_path):
     deck.extend(f"{n},3,{applied_force/len(loaded):.15g}" for n in loaded)
     deck.extend(["*NODE PRINT,NSET=SUPPORT,TOTALS=ONLY", "RF", "*END STEP"])
     (tmp_path/"control.inp").write_text("\n".join(deck) + "\n", encoding="ascii")
-    if os.name == "nt" and shutil.which("wsl"):
-        cwd = subprocess.run(["wsl","-d","Ubuntu","-e","wslpath","-a",tmp_path.as_posix()],
-                             capture_output=True, text=True)
-        if cwd.returncode:
-            pytest.skip("WSL Ubuntu unavailable")
-        installed = subprocess.run(["wsl", "-d", "Ubuntu", "-e", "which", "ccx"],
-                                   capture_output=True)
-        if installed.returncode:
-            pytest.skip("CalculiX executable unavailable in WSL Ubuntu")
-        run = ["wsl","-d","Ubuntu","--cd",cwd.stdout.strip(),"-e","env","OMP_NUM_THREADS=1",
-               "ccx","-i","control"]
-    elif shutil.which("ccx"):
-        run = ["ccx","-i","control"]
-    else:
-        pytest.skip("CalculiX executable unavailable")
-    solve = subprocess.run(run, cwd=tmp_path, capture_output=True, text=True, timeout=120)
+    run = ccx_command(tmp_path, "control", required=os.environ.get("CAELAB_REQUIRE_CCX") == "1")
+    solve = subprocess.run(run, cwd=tmp_path, capture_output=True, text=True, timeout=120,
+                           env=dict(os.environ, OMP_NUM_THREADS="1"))
     assert solve.returncode == 0 and "Job finished" in solve.stdout, solve.stdout+solve.stderr
     data = (tmp_path/"control.dat").read_text()
     match = re.search(r"total force[^\n]*\n\s*([-+\d.E]+)\s+([-+\d.E]+)\s+([-+\d.E]+)",

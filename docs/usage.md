@@ -425,6 +425,38 @@ mesh.write_calculix(Path("mesh-output/part.inp"))
 
 `write_calculix`는 절점·요소를 담은 메시 include를 씁니다. 구속과 하중이 있는 실행 덱에는 `export_analysis`에 원래 절점 ID별 `support_nodes`·`nodal_forces`와 탄성계수·푸아송비·밀도를 전달합니다. 셸에는 두께도 지정합니다. 해석 단위는 N, mm, Mg, s입니다. 형상별 지원 범위, CalculiX 기준해와의 오차, OpenCourant 해석 결과 및 대형 모델 측정값을 함께 제공합니다. [산업 벤치마크 기록](mesher-v3-architecture-and-benchmarks.md#iteration-2-verification)
 
+<a id="calculix-mesh-export"></a>
+
+## CalculiX 메시 include 내보내기
+
+v1.0의 대화형 CalculiX 작업은 PrePoMax에서 진행합니다. 헤드리스 내보내기는 `caelab-prep mesh`의 JSON 응답에 있는 `assets.metadata` 또는 Mesher V3가 생성한 `candidate.msh`를 받습니다.
+
+```powershell
+caelab-prep export-calculix path/to/metadata.json --output mesh.inc
+caelab-prep export-calculix path/to/candidate.msh --output v3-mesh.inc
+```
+
+원본 길이 단위가 미정일 때는 `--length-unit mm`처럼 실제 단위를 지정합니다. V3의 좌표 단위는 mm이며, 내보내기는 좌표에 배율을 적용하지 않습니다. `--overwrite`는 기존 include를 교체할 때 사용합니다. CLI는 출력 경로와 요소가 있는 부품의 UUID별 `part_elsets`를 JSON으로 반환합니다.
+
+- `metadata.json` 후보는 메타데이터에 기록된 원본 CAD 경로와 복사한 CAD, MSH, XAO, 메타데이터 파일을 출력 대상으로 거부합니다.
+- V3 후보는 원본 `candidate.msh`를 출력 대상으로 거부합니다. `--overwrite`를 지정하면 출력 경로나 심볼릭 링크의 대상 이름이 `.step`, `.stp`, `.brep`, `.iges`, `.igs` 중 하나로 끝날 때도 거부합니다. 확장자의 대소문자는 무시합니다. 이 규칙은 기존 V3 MSH에도 적용됩니다.
+
+```python
+from caelab_prep.application.mesh_candidates import read_mesh_candidate
+from caelab_prep.application.mesher_solver_gate import write_calculix_mesh_include
+from caelab_prep.application.mesher_v3 import read_mesh_v3
+
+candidate = read_mesh_candidate("path/to/metadata.json")
+part_elsets = write_calculix_mesh_include(candidate, "mesh.inc")
+v3_part_elsets = write_calculix_mesh_include(read_mesh_v3("path/to/candidate.msh"), "v3-mesh.inc")
+```
+
+Python 함수는 생성 후보, `NativeMesh`, Mesher V3 결과를 받습니다. C3D4/C3D6/C3D8/C3D10/C3D15/C3D20과 S3/S4/S6/S8의 절점 ID와 요소 ID를 보존합니다. V3의 기존 `MeshResult.write_calculix`도 같은 writer를 사용하며 `ALLN`과 `P<part>` 이름을 제공합니다. V3 MSH에 저장된 타이의 보조 절점과 주 면을 그대로 읽습니다. 자체 주 면에 속한 보조 절점이나 둘 이상의 타이에 배정된 보조 절점이 있으면 출력을 거부합니다. 내장 인터페이스 정보가 없는 이전 V3 MSH는 원본 CAD에서 다시 생성해야 합니다.
+
+기존 `metadata.json` 후보에서 채택 품질 지표가 지원하지 않는 출력 요소는 Gmsh의 Jacobian 하한이 양수여야 합니다. V3 MSH를 다시 열 때 요소가 있는 각 엔티티는 물리 그룹 하나에 속해야 하며, 2차 요소의 부호 있는 Jacobian 하한도 양수여야 합니다. 솔리드 메시 체적은 생성 시와 같은 적분으로 복원하므로 OpenCourant의 기본 하중 램프가 유지됩니다.
+
+실행 덱은 `*INCLUDE,INPUT=mesh.inc`와 해당 ELSET을 사용해 재료·단면·구속·하중·스텝을 정의합니다.
+
 <a id="cad-mesher-backend"></a>
 
 ## CAD 메시 생성용 Python API

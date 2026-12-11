@@ -168,6 +168,12 @@ def parser():
     export.add_argument("--engine", action="store_true", help="Generate a companion Engine file; --output must end in _0000.rad")
     export.add_argument("--end-time", type=float)
     export.add_argument("--output-interval", type=float, help="Animation interval in the declared working time unit")
+    ccx = commands.add_parser("export-calculix", help="Export a generated mesh as a headless CalculiX include")
+    ccx.add_argument("path", type=Path, help="Generated mesh metadata.json or Mesher V3 candidate.msh")
+    ccx.add_argument("--output", type=Path, required=True, help="Destination mesh include (.inc)")
+    ccx.add_argument("--length-unit", choices=("mm", "cm", "m"),
+                     help="Declare unknown source units without rescaling coordinates")
+    ccx.add_argument("--overwrite", action="store_true", help="Replace an existing output file")
     mesh = commands.add_parser("mesh", help="Generate independent CAD/mesh candidate assets")
     mesh.add_argument("source")
     mesh.add_argument("--output", required=True)
@@ -258,6 +264,16 @@ def main(argv=None):
                 local_sizes[identifier] = float(value)
             _print(GmshBackend().generate(args.source, args.output, args.size, dimension=args.dimension,
                                          interface_policy=args.interface_policy, local_sizes=local_sizes))
+            return 0
+        if args.command == "export-calculix":
+            from .application.mesh_candidates import read_mesh_candidate
+            from .application.mesher_v3 import read_mesh_v3
+            from .application.mesher_solver_gate import write_calculix_mesh_include
+
+            candidate = read_mesh_v3(args.path) if args.path.suffix.lower() == ".msh" else read_mesh_candidate(args.path)
+            parts = write_calculix_mesh_include(candidate, args.output, length_unit=args.length_unit,
+                                                overwrite=args.overwrite)
+            _print({"output": str(args.output), "part_elsets": parts})
             return 0
         if args.command == "new":
             from .application.session import PrepSession

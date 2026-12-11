@@ -2348,7 +2348,7 @@ def crinkle_views(mesh, outdir, metrics=None):
     text_style.SetFontSize(19)
     text_style.SetColor(.10, .13, .16)
     annotation.SetPosition(24, 18)
-    renderer.AddActor2D(annotation)
+    renderer.AddViewProp(annotation)  # AddActor2D was removed in VTK 9.7
     center = np.array(grid.GetCenter())
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
@@ -2935,10 +2935,18 @@ def _sha256_file(path):
 def _reference_identity(case, step, h, transformed):
     import gmsh
     import hashlib
+    import shutil
 
     payload = Path(step).read_bytes().replace(b"\r\n", b"\n").split(b"DATA;", 1)[1]
-    sha = subprocess.check_output(["wsl", "-d", "Ubuntu", "-e", "sha256sum", "/usr/bin/ccx"],
-                                  text=True, timeout=30).split()[0]
+    executable = shutil.which("ccx")
+    if executable:
+        sha = _sha256_file(executable)
+    else:
+        assert os.name == "nt", "Install CalculiX 2.21 for the industrial reference solves."
+        sha = subprocess.check_output(
+            ["wsl", "-d", "Ubuntu", "-e", "sh", "-c", 'sha256sum "$(command -v ccx)"'],
+            text=True, timeout=30,
+        ).split()[0]
     assert len(sha) == 64 and all(c in "0123456789abcdef" for c in sha)
     return {"case": case, "target_mm": h, "transformed": bool(transformed),
             "step_data_sha256": hashlib.sha256(payload).hexdigest(),
@@ -3166,7 +3174,7 @@ def _reference_solution(case, step, h, directory, transformed):
 
 
 def audit_solver_e2e(case, step, mesh, result, target_size, solver_target, output_dir, cache_dir,
-                     *, transformed=False, tied=False):
+                     *, transformed=False, tied=False, compare_reference=True):
     """Export the analysis on the delivered mesh using public nodal IDs and physical inputs.
 
     export_analysis returns the exact runnable .inp or _0000.rad. The analysis needs
@@ -3189,6 +3197,10 @@ def audit_solver_e2e(case, step, mesh, result, target_size, solver_target, outpu
     if tied:
         assert master_faces
         audit_tie_jumps(mesh, fields, master_faces=master_faces)
+    if not compare_reference:
+        # The candidate deck, its native solve and field grading are complete;
+        # only the fine C3D10 reference comparison is left to the full test.
+        return candidate
     reference, _, _ = _reference_solution(case, step, target_size, cache_dir, transformed)
     errors = _response_errors(candidate, reference)
     assert errors["displacement"] < .03 and errors["gauge_stress"] < .05, errors
@@ -3583,13 +3595,13 @@ def _native_process(argv, folder, log_name, env=None):
 
 def _native_ccx(deck, geometry, cards):
     import re
+    from calculix_runner import ccx_command
 
     folder = deck.parent
-    wsl = ["wsl", "-d", "Ubuntu"]
-    linux = subprocess.check_output([*wsl, "-e", "wslpath", "-a", folder.as_posix()],
-                                    text=True, timeout=30).strip()
-    log = _native_process([*wsl, "--cd", linux, "-e", "env", "OMP_NUM_THREADS=1",
-                           "timeout", "-k", "10s", "29m", "ccx", "-i", deck.stem], folder, "ccx.log")
+    command = ccx_command(folder, deck.stem)
+    if command[0] == "wsl":
+        command[-3:-3] = ["timeout", "-k", "10s", "29m"]
+    log = _native_process(command, folder, "ccx.log", dict(os.environ, OMP_NUM_THREADS="1"))
     assert re.search(r"CalculiX Version 2\.21\b", log, re.I) and "Job finished" in log
     assert not re.search(r"\*(?:WARNING|ERROR)|WarnNodeMissMasterIntersect", log, re.I), folder
     u, rf, stress = _read_ccx_dat(deck.with_suffix(".dat"))
@@ -3703,31 +3715,39 @@ def _native_opencourant(deck, geometry):
     folder, model = deck.parent, deck.stem.removesuffix("_0000")
     home = Path(os.environ["CAELAB_OPENCOURANT"]).resolve()
     programs = home / "exec"
-    libs = [home / "extlib" / p for p in ("intelOneAPI_runtime/win64", "hm_reader/win64", "h3d/lib/win64")]
+    platform = "win64" if os.name == "nt" else "linux64"
+    suffix = "_win64.exe" if os.name == "nt" else "_linux64_gf"
+    libs = [home / "extlib" / f"{p}/{platform}" for p in ("hm_reader", "h3d/lib")]
     env = dict(os.environ, OPENCOURANT_PATH=str(home), OPENRADIOSS_PATH=str(home),
-               RAD_CFG_PATH=str(home / "hm_cfg_files"), RAD_H3D_PATH=str(libs[-1]),
-               KMP_STACKSIZE="400m", OMP_NUM_THREADS="1",
-               PATH=os.pathsep.join([*map(str, libs), os.environ["PATH"]]))
-    env.pop("OMP_STACKSIZE", None)
-    for stage, digest, suffix in (
+               RAD_CFG_PATH=str(home / "hm_cfg_files"), RAD_H3D_PATH=str(libs[-1]), OMP_NUM_THREADS="1")
+    if os.name == "nt":
+        env["KMP_STACKSIZE"] = "400m"
+        env["PATH"] = os.pathsep.join([str(home / "extlib/intelOneAPI_runtime/win64"),
+                                      *map(str, libs), os.environ["PATH"]])
+        env.pop("OMP_STACKSIZE", None)
+    else:
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(map(str, libs))
+        env["OMP_STACKSIZE"] = "400m"
+    for stage, windows_digest, number in (
         ("starter", "606b8d9785bb79305ede5e1467fff6e07331678ae619fe9d4e118df6c5c1309e", "0000"),
         ("engine", "7530cba04c5e73fa93167496d5e11476318084c84fff9c6b0dfccc35267a81a9", "0001"),
     ):
-        exe = programs / f"{stage}_win64.exe"
+        exe = programs / f"{stage}{suffix}"
+        digest = windows_digest if os.name == "nt" else os.environ[f"CAELAB_{stage.upper()}_SHA256"]
         with exe.open("rb") as stream:
             assert hashlib.file_digest(stream, "sha256").hexdigest() == digest, (stage, "expected F0 20261011")
-        log = _native_process([exe, "-i", f"{model}_{suffix}.rad", "-nt", "1"], folder, stage + ".log", env)
+        log = _native_process([exe, "-i", f"{model}_{number}.rad", "-nt", "1"], folder, stage + ".log", env)
         assert "NORMAL TERMINATION" in log and "ERROR TERMINATION" not in log
         assert not re.search(r"WARNING\s+(?:ID\s*:|#\d+)|[1-9]\d*\s+WARNING\(S\)", log, re.I)
         if stage == "starter":
             assert re.search(r"\b0\s+WARNING\(S\)", log) and list(folder.glob(model + "_0000*.rst"))
-    t, dt = _audit_rad_energies(folder, model, env, programs / "th_to_csv_win64.exe")
+    t, dt = _audit_rad_energies(folder, model, env, programs / f"th_to_csv{suffix}")
     frames = {int(p.name[len(model) + 1:]): p for p in folder.glob(model + "A*")
               if re.fullmatch(re.escape(model) + r"A\d+", p.name)}
     assert len(frames) >= 2
     vtk = folder / "last.vtk"
     with vtk.open("wb") as stream:
-        subprocess.run([programs / "anim_to_vtk_win64.exe", frames[max(frames)].name], cwd=folder,
+        subprocess.run([programs / f"anim_to_vtk{suffix}", frames[max(frames)].name], cwd=folder,
                        env=env, stdout=stream, check=True, timeout=300)
     return _read_rad_animation(vtk, geometry, t, dt)
 
@@ -4306,6 +4326,11 @@ def _run_cold(case, step, out, h, threads, scale):
     )
     env = {**os.environ, "OMP_NUM_THREADS": str(threads), "OMP_DYNAMIC": "FALSE",
            "OPENBLAS_NUM_THREADS": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+    tests_dir = Path(__file__).resolve().parent
+    inherited = os.environ.get("PYTHONPATH", "").split(os.pathsep)
+    env["PYTHONPATH"] = os.pathsep.join(str(path) for path in (
+        tests_dir, tests_dir.parent / "src", *(Path(p).resolve() for p in inherited if p),
+    ))
     with ExitStack() as stack:
         if scale:
             attach, peak = stack.enter_context(_windows_job())

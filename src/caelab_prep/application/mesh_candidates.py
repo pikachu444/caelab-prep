@@ -10,7 +10,7 @@ Metric background: https://github.com/sandialabs/verdict (SAND2007-2853).
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import json
 import math
@@ -191,6 +191,7 @@ class NativeMesh:
     source_kind: str = "cad_gmsh"
     groups: tuple[MeshGroup, ...] = ()
     ties: tuple[TieSurface, ...] = ()
+    original_source_path: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -208,8 +209,14 @@ class MeshCandidate:
     quality: QualityReport
     assets: tuple[AssetDigest, ...]
     backend_version: str
+    original_source_path: str | None = None
+    positive_jacobian_ids: tuple[int, ...] = ()
 
     def to_native_mesh(self, dimension: int | None = None, *, length_unit: str | None = None) -> NativeMesh:
+        return self._to_native_mesh(dimension, length_unit=length_unit,
+                                    unsupported_ids=self.quality.unsupported_ids)
+
+    def _to_native_mesh(self, dimension=None, *, length_unit, unsupported_ids):
         dimension = self.dimension if dimension is None else dimension
         if type(dimension) is not int or dimension != self.dimension:
             raise PrepError("mesh_dimension", "Use the candidate's generated dimension; solid boundary facets are not shell elements.")
@@ -218,10 +225,11 @@ class MeshCandidate:
             raise PrepError("unknown_length_unit", "Assign mm, cm or m explicitly before adopting this mesh.")
         if self.length_unit != "unknown" and unit != self.length_unit:
             raise PrepError("unit_mismatch", "Changing the declared unit requires coordinate conversion, not relabeling.")
-        if not self.quality.passed:
+        problems = tuple(cell.element_id for cell in self.quality.cells if cell.problem is not None)
+        if problems or unsupported_ids:
             raise PrepError("mesh_quality", "The mesh has unsupported, inverted, degenerate or poor-quality elements.",
-                            {"element_ids": list(self.quality.problem_ids),
-                             "unsupported_ids": list(self.quality.unsupported_ids)})
+                            {"element_ids": list(problems + unsupported_ids),
+                             "unsupported_ids": list(unsupported_ids)})
         if self.dimension == 3 and any(item.role == "shell" for item in self.inventory):
             raise PrepError("mixed_dimension_mesh", "Free shell surfaces coexist with solids; mixed-dimensional adoption needs an explicit part policy.")
         elements = tuple(cell for cell in self.cells if cell.dimension == dimension)
@@ -231,7 +239,8 @@ class MeshCandidate:
         return NativeMesh(self.nodes, elements, tuple(part for part in self.parts if part.dimension == dimension),
                           unit, self.geometry_resource_uuid, self.mesh_uuid, dimension, self.inventory,
                           sum(cell.dimension < dimension for cell in self.cells),
-                          tuple(node.id for node in self.nodes if node.id not in used), self.assets)
+                          tuple(node.id for node in self.nodes if node.id not in used), self.assets,
+                          original_source_path=self.original_source_path)
 
 
 def _positive(value, label):
@@ -366,9 +375,21 @@ def _inspect_msh(path):
         groups = [{"dimension": int(dim), "tag": int(tag), "name": gmsh.model.getPhysicalName(dim, tag),
                    "entities": [int(value) for value in gmsh.model.getEntitiesForPhysicalGroup(dim, tag)]}
                   for dim, tag in gmsh.model.getPhysicalGroups()]
+        positive_jacobian_ids = []
+        top_dimension = max((block["dimension"] for block in blocks), default=0)
+        for block in blocks:
+            kind = block["element_type"]
+            if block["dimension"] != top_dimension or kind in (2, 4) or kind not in PHYSICAL_FAMILIES:
+                continue
+            element_ids = block["ids"]
+            lower = gmsh.model.mesh.getElementQualities(element_ids, "minDetJac")
+            upper = gmsh.model.mesh.getElementQualities(element_ids, "maxDetJac")
+            positive_jacobian_ids.extend(eid for eid, low, high in zip(element_ids, lower, upper, strict=True)
+                                         if math.isfinite(low) and math.isfinite(high) and 0 < low <= high)
         return {"nodes": {"ids": [int(value) for value in ids],
                           "coordinates": [coordinates[i:i + 3] for i in range(0, len(coordinates), 3)]},
-                "element_blocks": blocks, "physical_groups": groups}
+                "element_blocks": blocks, "physical_groups": groups,
+                "positive_jacobian_ids": positive_jacobian_ids}
     finally:
         gmsh.finalize()
 
@@ -421,6 +442,8 @@ def read_mesh_candidate(source: str | os.PathLike[str] | dict, *,
         paths = {name: Path(data["assets"][name]).expanduser().resolve() for name in ("msh", "xao")}
         paths["metadata"] = metadata
         paths["source"] = Path(data["source"]["captured_path"]).expanduser().resolve()
+        original = data["source"].get("path")
+        original_path = str(Path(original).expanduser().resolve()) if original else None
         assets = tuple(AssetDigest(name, str(path), _sha(path)) for name, path in paths.items())
         if next(asset.sha256 for asset in assets if asset.kind == "source") != data["source"]["sha256"]:
             raise PrepError("candidate_mismatch", "Captured CAD content no longer matches its source hash.")
@@ -523,7 +546,8 @@ def read_mesh_candidate(source: str | os.PathLike[str] | dict, *,
             raise PrepError("candidate_changed", "Candidate assets changed while being inspected.")
         return MeshCandidate(identity[0], revisions[0], identity[1], revisions[1], unit, dimension,
                              nodes, tuple(cells), tuple(parts), tuple(inventory), _quality(nodes, cells, limits),
-                             assets, str(data["backend"]["version"]))
+                             assets, str(data["backend"]["version"]), original_path,
+                             tuple(independent["positive_jacobian_ids"]))
     except PrepError:
         raise
     except (KeyError, TypeError, ValueError, OSError, OverflowError) as exc:
