@@ -429,23 +429,28 @@ mesh.write_calculix(Path("mesh-output/part.inp"))
 
 ## CalculiX 메시 include 내보내기
 
-v1.0의 대화형 CalculiX 작업은 PrePoMax에서 진행합니다. Prep에서 생성한 메시를 GUI 없이 전달하려면 `caelab-prep mesh`의 JSON 응답에 있는 `assets.metadata` 경로를 입력합니다.
+v1.0의 대화형 CalculiX 작업은 PrePoMax에서 진행합니다. 헤드리스 내보내기는 `caelab-prep mesh`의 JSON 응답에 있는 `assets.metadata` 또는 Mesher V3가 생성한 `candidate.msh`를 받습니다.
 
 ```powershell
 caelab-prep export-calculix path/to/metadata.json --output mesh.inc
+caelab-prep export-calculix path/to/candidate.msh --output v3-mesh.inc
 ```
 
-원본 길이 단위가 미정일 때는 `--length-unit mm`처럼 실제 단위를 지정합니다. 좌표는 변환하지 않습니다. 기존 출력 덮어쓰기는 `--overwrite`로 지정합니다. CLI는 출력 경로와 part UUID별 `part_elsets`를 JSON으로 반환합니다.
+원본 길이 단위가 미정일 때는 `--length-unit mm`처럼 실제 단위를 지정합니다. V3의 좌표 단위는 mm이며, 내보내기는 좌표에 배율을 적용하지 않습니다. `--overwrite`는 기존 출력에 사용할 수 있습니다. 원본 메시와 후보 자산은 보호합니다. CLI는 출력 경로와 요소가 있는 부품의 UUID별 `part_elsets`를 JSON으로 반환합니다.
 
 ```python
 from caelab_prep.application.mesh_candidates import read_mesh_candidate
 from caelab_prep.application.mesher_solver_gate import write_calculix_mesh_include
+from caelab_prep.application.mesher_v3 import read_mesh_v3
 
 candidate = read_mesh_candidate("path/to/metadata.json")
 part_elsets = write_calculix_mesh_include(candidate, "mesh.inc")
+v3_part_elsets = write_calculix_mesh_include(read_mesh_v3("path/to/candidate.msh"), "v3-mesh.inc")
 ```
 
-Python 함수는 생성 후보, `NativeMesh`, Mesher V3 결과를 받습니다. C3D4/C3D6/C3D8/C3D10/C3D15/C3D20과 S3/S4/S6/S8의 절점 ID와 요소 ID를 보존합니다. V3의 기존 `MeshResult.write_calculix`도 같은 writer를 사용하며 `ALLN`과 `P<part>` 이름을 제공합니다. 실행 덱은 `*INCLUDE,INPUT=mesh.inc`와 해당 ELSET을 사용해 재료·단면·구속·하중·스텝을 정의합니다.
+Python 함수는 생성 후보, `NativeMesh`, Mesher V3 결과를 받습니다. C3D4/C3D6/C3D8/C3D10/C3D15/C3D20과 S3/S4/S6/S8의 절점 ID와 요소 ID를 보존합니다. V3의 기존 `MeshResult.write_calculix`도 같은 writer를 사용하며 `ALLN`과 `P<part>` 이름을 제공합니다. V3 MSH에 저장된 타이의 보조 절점과 주 면을 그대로 읽습니다. 자체 주 면에 속한 보조 절점이나 둘 이상의 타이에 배정된 보조 절점이 있으면 출력을 거부합니다. 내장 인터페이스 정보가 없는 이전 V3 MSH는 원본 CAD에서 다시 생성해야 합니다.
+
+실행 덱은 `*INCLUDE,INPUT=mesh.inc`와 해당 ELSET을 사용해 재료·단면·구속·하중·스텝을 정의합니다.
 
 <a id="cad-mesher-backend"></a>
 

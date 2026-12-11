@@ -91,6 +91,7 @@ def test_blind_external_cad_corpus_configured_or_skipped(tmp_path):
     from caelab_prep.application.mesher_v3 import generate_mesh_v3
 
     failures = []
+    meshed = 0
     for entry in entries:
         src = Path(entry["path"])
         if not src.is_file():
@@ -125,5 +126,17 @@ def test_blind_external_cad_corpus_configured_or_skipped(tmp_path):
             rel_vol = abs(res.mesh_volume - res.cad_volume) / res.cad_volume
             assert rel_vol <= 0.015, f"{src.name}: rel_vol={rel_vol:.4f}"
         assert res.min_scaled_jacobian >= 0.18, f"{src.name}: min_SJ={res.min_scaled_jacobian:.4f}"
+        meshed += 1
 
     assert not failures, "\n".join(failures)
+    assert meshed, "No solid CAD entries were meshed in the configured corpus."
+
+
+def test_shell_only_manifest_cannot_pass_the_solid_corpus_gate(tmp_path, monkeypatch):
+    (tmp_path / "sheet.step").touch()
+    (tmp_path / "MANIFEST.json").write_text(json.dumps({
+        "external_public": [{"path": "sheet.step", "solid_count": 0, "surface_count": 1}],
+    }), encoding="utf-8")
+    monkeypatch.setenv("CAELAB_BLIND_CAD_DIR", str(tmp_path))
+    with pytest.raises(AssertionError, match="No solid CAD"):
+        test_blind_external_cad_corpus_configured_or_skipped(tmp_path)

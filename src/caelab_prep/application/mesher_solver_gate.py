@@ -4,14 +4,16 @@ The verified family is only one prerequisite for a structural solve. This
 boundary does not handle user-authored solver inputs or choose formulations.
 """
 from collections import defaultdict
+import errno
 import math
 from numbers import Integral
 import os
 from pathlib import Path
+from shutil import copyfileobj
 from tempfile import TemporaryDirectory
 
 from ..cae_core.errors import PrepError
-from .mesh_candidates import NativeMesh, PHYSICAL_FAMILIES
+from .mesh_candidates import MeshCandidate, NativeMesh, PHYSICAL_FAMILIES
 from .tet10_geometry import native_tet10_nodes
 
 
@@ -31,6 +33,15 @@ _CCX_SLOTS = {
     17: (*range(8), 8, 11, 13, 9, 16, 18, 19, 17, 10, 12, 14, 15),
     18: (*range(6), 6, 9, 7, 12, 14, 13, 8, 10, 11),
 }
+# Zero-based slots in the emitted CalculiX connectivity (faces S1–S6).
+_CCX_BRICK_CORNERS = (
+    (0, 1, 2, 3), (4, 5, 6, 7), (0, 1, 5, 4),
+    (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7),
+)
+_CCX_BRICK_MIDSIDES = (
+    (8, 9, 10, 11), (12, 13, 14, 15), (8, 17, 12, 16),
+    (9, 18, 13, 17), (10, 19, 14, 18), (11, 16, 15, 19),
+)
 GMSH_SLOTS_FROM_CALCULIX = {
     kind: tuple(sorted(range(len(slots)), key=slots.__getitem__))
     for kind, slots in _CCX_SLOTS.items()
@@ -64,7 +75,7 @@ def require_generated_mesh_support(mesh, *, solver, version):
     return tuple(sorted(kinds))
 
 
-def _ccx_coordinate(value):
+def _ccx_real(value):
     """Use maximum available precision within ccx 2.21's 20-character input field."""
     for precision in range(17, 0, -1):
         token = format(value, f".{precision}g")
@@ -115,12 +126,13 @@ def _write_calculix_records(stream, nodes, blocks, ties, *, length_unit, node_se
                 or not all(type(value) in (int, float) and math.isfinite(value) for value in point)):
             raise PrepError("invalid_candidate", "Generated nodes require distinct positive IDs and finite coordinates.")
         node_ids.add(node)
-        fields = tuple(_ccx_coordinate(value) if value else "0" for value in point)
+        fields = tuple(_ccx_real(value) if value else "0" for value in point)
         if encoded.setdefault(tuple(map(float, fields)), point) != point:
             raise PrepError("invalid_candidate", "Distinct mesh coordinates coincide at CalculiX field precision.")
         stream.write(f"{node}," + ",".join(fields) + "\n")
     cell_types = {}
     used = set()
+    master_connectivity = {e: None for tie in ties for e, _ in tie.master_element_sides}
     for name, keyword, width, elements in blocks:
         stream.write(f"*ELEMENT,TYPE={keyword},ELSET={name}\n")
         # CCX accepts at most sixteen fields in an element record's first line.
@@ -136,9 +148,12 @@ def _write_calculix_records(stream, nodes, blocks, ties, *, length_unit, node_se
             cell_types[element] = keyword
             if ties:
                 used.update(conn)
+                if element in master_connectivity:
+                    master_connectivity[element] = conn
             stream.write(fmt % row)
     if not cell_types:
         raise PrepError("empty_mesh", "The mesh contains no physical elements.")
+    assigned_slaves = set()
     for i, tie in enumerate(ties, 1):
         if (not tie.slave_node_tags or not tie.master_element_sides
                 or any(not isinstance(n, Integral) or isinstance(n, bool) or n not in used
@@ -148,6 +163,17 @@ def _write_calculix_records(stream, nodes, blocks, ties, *, length_unit, node_se
                        or not isinstance(s, Integral) or isinstance(s, bool)
                        or not 1 <= s <= 6 for e, s in tie.master_element_sides)):
             raise PrepError("invalid_candidate", "A CalculiX tie references missing nodes or invalid brick sides.")
+        slaves = set(tie.slave_node_tags)
+        if assigned_slaves & slaves:
+            raise PrepError("invalid_candidate", "A slave node belongs to multiple ties.")
+        for element, side in tie.master_element_sides:
+            conn = master_connectivity[element]
+            slots = _CCX_BRICK_CORNERS[side - 1]
+            if cell_types[element] == "C3D20":
+                slots += _CCX_BRICK_MIDSIDES[side - 1]
+            if any(conn[slot] in slaves for slot in slots):
+                raise PrepError("invalid_candidate", "A slave node belongs to its own master face.")
+        assigned_slaves.update(slaves)
         stream.write(f"*NSET,NSET=SLN{i}\n")
         for start in range(0, len(tie.slave_node_tags), 16):
             stream.write(",".join(map(str, tie.slave_node_tags[start:start + 16])) + "\n")
@@ -155,6 +181,27 @@ def _write_calculix_records(stream, nodes, blocks, ties, *, length_unit, node_se
         for element, side in tie.master_element_sides:
             stream.write(f"{element},S{side}\n")
         stream.write(f"*TIE,NAME=T{i}\nSL{i},MS{i}\n")
+
+
+def _publish_new_file(staged, path):
+    # Windows rename is exclusive on the destination, including on FAT/exFAT.
+    if os.name == "nt":
+        os.rename(staged, path)
+        return
+    try:
+        os.link(staged, path)
+        return
+    except OSError as exc:
+        if exc.errno not in (errno.EOPNOTSUPP, errno.ENOSYS, errno.EPERM):
+            raise
+    with staged.open("rb") as source:
+        stream = path.open("xb")
+        try:
+            with stream:
+                copyfileobj(source, stream)
+        except BaseException:
+            path.unlink()
+            raise
 
 
 def write_calculix_mesh_include(
@@ -170,19 +217,26 @@ def write_calculix_mesh_include(
     Returns part UUIDs mapped to their ELSET names. Coordinates keep their
     declared units. The caller supplies materials, sections, loads and steps.
     """
+    path = Path(destination).expanduser()
+    resolved = path.resolve()
+    msh_path = getattr(candidate, "msh_path", None)
+    if msh_path is not None and resolved == Path(msh_path).resolve():
+        raise PrepError("invalid_request", "The destination must differ from the source mesh assets.")
     if isinstance(candidate, NativeMesh):
         mesh = candidate
         if length_unit is not None and length_unit != mesh.length_unit:
             raise PrepError("unit_mismatch", "Changing the declared unit requires coordinate conversion.")
+    elif isinstance(candidate, MeshCandidate):
+        # Retain measured geometry failures. The CalculiX profile checks
+        # families that the legacy adoption quality metric does not cover.
+        mesh = candidate._to_native_mesh(length_unit=length_unit, unsupported_ids=())
     elif length_unit is None:
         mesh = candidate.to_native_mesh()
     else:
         mesh = candidate.to_native_mesh(length_unit=length_unit)
-    path = Path(destination).expanduser()
-    resolved = path.resolve()
     if any(resolved == Path(asset.path).resolve() for asset in mesh.assets):
         raise PrepError("invalid_request", "The destination must differ from the source mesh assets.")
-    part_sets = {part.uuid: f"PART_{index}" for index, part in enumerate(mesh.parts, 1)}
+    part_sets = {part.uuid: f"PART_{index}" for index, part in enumerate(mesh.parts, 1) if part.element_ids}
     with TemporaryDirectory(dir=path.parent, prefix=".ccx-") as temporary:
         staged = Path(temporary) / "mesh.inc"
         with staged.open("w", encoding="ascii", newline="\n") as stream:
@@ -190,5 +244,5 @@ def write_calculix_mesh_include(
         if overwrite:
             os.replace(staged, path)
         else:
-            os.link(staged, path)
+            _publish_new_file(staged, path)
     return part_sets

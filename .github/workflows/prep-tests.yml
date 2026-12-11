@@ -312,8 +312,12 @@ jobs:
         # Windows private-commit checks run in mesher-v3-scale-windows.
         run: >-
           xvfb-run -a -s "-screen 0 1920x1080x24" python -m pytest -v -ra --require-no-skips
-          tests/test_mesher_v3_industrial_benchmarks.py tests/test_mesher_v3_practical_gates.py
+          tests/test_mesher_v3_industrial_benchmarks.py
           -k "not test_cold_industrial_scale"
+      - name: Practical CAD gates
+        run: >-
+          xvfb-run -a -s "-screen 0 1920x1080x24" python -m pytest -v -ra --require-no-skips
+          tests/test_mesher_v3_practical_gates.py
 
   mesher-v3-scale-windows:
     runs-on: windows-latest

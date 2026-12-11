@@ -1,6 +1,7 @@
 """Headless mesh export and CalculiX readback for the WB-09 contract."""
 
 from dataclasses import replace
+import errno
 import json
 import math
 import os
@@ -16,8 +17,11 @@ import pytest
 from calculix_runner import ccx_command
 from caelab_prep.adapters.gmsh_backend import GmshBackend
 from caelab_prep.adapters.mesher_v3.native_export import ElementBlock, MeshResult
-from caelab_prep.application.mesh_candidates import MeshNode, MeshPart, NativeMesh, PhysicalMeshCell, TieSurface
+from caelab_prep.application.mesh_candidates import (
+    MeshNode, MeshPart, NativeMesh, PhysicalMeshCell, TieSurface, read_mesh_candidate,
+)
 from caelab_prep.application.mesher_solver_gate import write_calculix_mesh_include
+from caelab_prep.application.mesher_v3 import generate_mesh_v3
 from caelab_prep.cae_core.errors import PrepError
 
 
@@ -80,6 +84,49 @@ def tet4():
     return _mesh(4, "Tet4", 3, 1, [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)])
 
 
+def test_v3_exports_complete_calculix_analysis(tmp_path, tet4):
+    result = _result(tet4, (1, 2, 3, 4))
+    deck = result.export_analysis(
+        tmp_path, support_nodes={"fixed": (1, 2, 3)}, nodal_forces={4: (0, 0, -5.25)},
+        young_modulus=210000, poisson_ratio=0.3, mass_density=7.8e-9,
+    )
+    text = deck.read_text("ascii")
+    assert "*ELEMENT,TYPE=C3D4,ELSET=P7\n41,1,2,3,4\n" in text
+    assert "*ELASTIC\n210000," in text and "*DENSITY\n" in text
+    assert "*CLOAD\n4,3,-5.25\n" in text and text.endswith("*END STEP\n")
+
+
+def test_v3_include_cannot_overwrite_source_mesh(tmp_path, tet4):
+    source = tmp_path / "candidate.msh"
+    source.write_bytes(b"original mesh")
+    result = replace(_result(tet4, (1, 2, 3, 4)), msh_path=source)
+    with pytest.raises(PrepError, match="destination must differ"):
+        write_calculix_mesh_include(result, source, overwrite=True)
+    assert source.read_bytes() == b"original mesh"
+
+
+def test_returned_elsets_exclude_empty_parts(tmp_path, tet4):
+    empty = replace(tet4.parts[0], uuid="empty", element_ids=())
+    path = tmp_path / "mesh.inc"
+    sets = write_calculix_mesh_include(replace(tet4, parts=(empty, *tet4.parts)), path)
+    assert set(sets) == {"body"}
+    assert f"ELSET={sets['body']}\n" in path.read_text("ascii")
+
+
+def test_new_include_does_not_require_hard_links(tmp_path, tet4, monkeypatch):
+    def unsupported(*args):
+        raise OSError(errno.EOPNOTSUPP, "Filesystem has no hard links")
+
+    monkeypatch.setattr(os, "link", unsupported)
+    path = tmp_path / "mesh.inc"
+    write_calculix_mesh_include(tet4, path)
+    original = path.read_bytes()
+    assert b"41,1,2,3,4\n" in original
+    with pytest.raises(FileExistsError):
+        write_calculix_mesh_include(tet4, path)
+    assert path.read_bytes() == original
+
+
 @pytest.mark.parametrize("error", ["duplicate-node", "nonfinite", "coalesced", "duplicate-element",
                                    "unknown-node", "invalid-id", "ambiguous-part", "unsupported"])
 def test_invalid_mesh_leaves_the_destination_intact(tmp_path, tet4, error):
@@ -135,6 +182,32 @@ def test_coincident_tie_nodes_keep_distinct_ids(tmp_path):
     assert v3[v3.index("*NSET,NSET=SLN1"):] == text[text.index("*NSET,NSET=SLN1"):]
 
 
+@pytest.mark.parametrize("kind,order,slave,sides,message", [
+    (5, 1, 1, (1,), "master face"),
+    (17, 2, 12, (1,), "master face"),  # Gmsh slot 12 is a C3D20 S1 midside node.
+    (5, 1, 7, (1, 3), "multiple ties"),
+])
+def test_calculix_rejects_invalid_tie_membership(tmp_path, kind, order, slave, sides, message):
+    _, name, dim, _, conn = next(row for row in FAMILIES if row[0] == kind)
+    mesh = _mesh(kind, name, dim, order, [(i, 0, 0) for i in range(len(conn))])
+    mesh = replace(mesh, ties=tuple(TieSurface((slave,), ((41, side),)) for side in sides))
+    path = tmp_path / "mesh.inc"
+    with pytest.raises(PrepError, match=message):
+        write_calculix_mesh_include(mesh, path)
+    assert not path.exists()
+    with pytest.raises(PrepError, match=message):
+        _result(mesh, conn).write_calculix(path)
+    assert not path.exists()
+
+
+def test_calculix_tie_checks_the_face_instead_of_the_whole_element(tmp_path):
+    mesh = _mesh(5, "Hex8", 3, 1, [(i, 0, 0) for i in range(8)])
+    mesh = replace(mesh, ties=(TieSurface((5,), ((41, 1),)),))
+    path = tmp_path / "mesh.inc"
+    write_calculix_mesh_include(mesh, path)
+    assert "*NSET,NSET=SLN1\n5\n" in path.read_text("ascii")
+
+
 @pytest.mark.parametrize("error", ["nonfinite", "duplicate-element", "repeated-node", "missing-node"])
 def test_v3_writer_validates_native_blocks_before_publishing(tmp_path, tet4, error):
     result = _result(tet4, (1, 2, 3, 4))
@@ -149,17 +222,64 @@ def test_v3_writer_validates_native_blocks_before_publishing(tmp_path, tet4, err
     assert list(tmp_path.iterdir()) == []
 
 
-def test_export_cli_reads_persisted_mesh_and_requires_explicit_overwrite(tmp_path):
-    step = tmp_path / "block.step"
+def _write_step(step, *, two_parts=False):
     gmsh.initialize(readConfigFiles=False)
     try:
         gmsh.option.setNumber("General.Terminal", 0)
         gmsh.model.add("block")
         gmsh.model.occ.addBox(0, 0, 0, 1, 1, 1)
+        if two_parts:
+            gmsh.model.occ.addBox(1, 0, 0, 1, 1, 1)
         gmsh.model.occ.synchronize()
         gmsh.write(str(step))
     finally:
         gmsh.finalize()
+
+
+@pytest.mark.parametrize("mode", ["conformal", "tied"])
+def test_export_cli_reopens_a_real_v3_candidate(tmp_path, mode):
+    step = tmp_path / "blocks.step"
+    _write_step(step, two_parts=mode == "tied")
+    result = generate_mesh_v3(step, tmp_path / "v3", 0.2 if mode == "tied" else 0.5, mode=mode)
+    assert bool(result.ties) == (mode == "tied")
+    output = tmp_path / "mesh.inc"
+    command = [sys.executable, "-m", "caelab_prep.cli", "export-calculix", str(result.msh_path),
+               "--output", str(output)]
+    process = subprocess.run(command, capture_output=True, text=True, timeout=60)
+    assert process.returncode == 0, process.stdout + process.stderr
+    python_output = tmp_path / "python.inc"
+    assert json.loads(process.stdout)["part_elsets"] == write_calculix_mesh_include(result, python_output)
+    assert output.read_bytes() == python_output.read_bytes()
+    assert (b"*TIE," in output.read_bytes()) == (mode == "tied")
+    original = result.msh_path.read_bytes()
+    process = subprocess.run(
+        [*command[:-1], str(result.msh_path), "--overwrite"], capture_output=True, text=True, timeout=60,
+    )
+    assert process.returncode == 1
+    assert json.loads(process.stdout)["error"]["code"] == "invalid_request"
+    with pytest.raises(PrepError, match="destination must differ"):
+        write_calculix_mesh_include(result.to_native_mesh(), result.msh_path, overwrite=True)
+    assert result.msh_path.read_bytes() == original
+
+
+@pytest.mark.parametrize("structured,keyword", [(False, "C3D10"), (True, "C3D20")])
+def test_export_reads_generated_quadratic_metadata(tmp_path, structured, keyword):
+    step = tmp_path / "block.step"
+    _write_step(step)
+    result = GmshBackend().generate(
+        step, tmp_path / "generated", 0.5, dimension=3, structured_blocks=structured, element_order=2,
+    )
+    candidate = read_mesh_candidate(result["assets"]["metadata"])
+    output = tmp_path / "mesh.inc"
+    assert write_calculix_mesh_include(candidate, output) == {result["volumes"][0]["uuid"]: "PART_1"}
+    assert f"*ELEMENT,TYPE={keyword},ELSET=PART_1\n" in output.read_text("ascii")
+    with pytest.raises(PrepError, match="poor-quality elements"):
+        candidate.to_native_mesh()
+
+
+def test_export_cli_reads_persisted_mesh_and_requires_explicit_overwrite(tmp_path):
+    step = tmp_path / "block.step"
+    _write_step(step)
     result = GmshBackend().generate(step, tmp_path / "generated", 0.5, dimension=3)
     metadata = Path(result["assets"]["metadata"])
     original = metadata.read_bytes()

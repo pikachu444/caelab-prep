@@ -6,7 +6,6 @@ constraint, loading and output cards in N, mm, Mg and seconds.
 
 from __future__ import annotations
 
-import os
 from collections import Counter, defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -14,15 +13,15 @@ from math import isfinite, pi, sqrt
 from numbers import Integral
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from uuid import UUID, uuid4, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import numpy as np
 
 from ...application.mesh_candidates import (
-    PHYSICAL_FAMILIES, CellInventory, MeshNode, MeshPart, NativeMesh, PhysicalMeshCell, TieSurface,
+    PHYSICAL_FAMILIES, AssetDigest, CellInventory, MeshNode, MeshPart, NativeMesh, PhysicalMeshCell, TieSurface,
 )
 from ...application.mesher_solver_gate import (
-    CALCULIX_ELEMENT_TYPES, GMSH_SLOTS_FROM_CALCULIX, _write_calculix_records,
+    CALCULIX_ELEMENT_TYPES, GMSH_SLOTS_FROM_CALCULIX, _ccx_real, _publish_new_file, _write_calculix_records,
 )
 from ...cae_core.errors import PrepError
 from ...radioss import modeling as rad
@@ -51,7 +50,7 @@ class ElementBlock:
 
 @contextmanager
 def _new_files(directory):
-    """Publish completed files exclusively. Roll back our links on collision."""
+    """Publish completed files exclusively. Roll back published files on collision."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=directory) as tmp:
@@ -61,7 +60,7 @@ def _new_files(directory):
         try:
             for source in sorted(stage.iterdir(), reverse=True):  # publish the Starter last
                 destination = directory / source.name
-                os.link(source, destination)
+                _publish_new_file(source, destination)
                 published.append(destination)
         except BaseException:
             for path in published:
@@ -94,6 +93,7 @@ def create_result(
     defeature_audit,
     ties=(),
     *,
+    source_digest,
     cad_volume=None,
     mesh_volume=None,
     min_scaled_jacobian=None,
@@ -137,6 +137,8 @@ def create_result(
         cad_volume,
         mesh_volume,
         min_scaled_jacobian,
+        _identity=uuid5(NAMESPACE_URL, f"caelab:mesher-v3:{source_digest}"),
+        _source_asset=AssetDigest("msh", str(msh_path), source_digest),
     )
 
 
@@ -165,6 +167,7 @@ class MeshResult:
     mesh_volume: float | None
     min_scaled_jacobian: float | None
     _identity: UUID = field(default_factory=uuid4, repr=False, compare=False)
+    _source_asset: AssetDigest | None = field(default=None, repr=False, compare=False)
 
     def to_native_mesh(self, *, length_unit=None) -> NativeMesh:
         """Snapshot the published physical mesh in the neutral DTO's Gmsh ordering."""
@@ -233,7 +236,8 @@ class MeshResult:
             ties.append(TieSurface(tuple(map(int, slaves)), tuple((int(e), int(s)) for e, s in masters)))
         return NativeMesh(nodes, tuple(cells), parts, "mm", None, str(self._identity),
                           max(p.dimension for p in parts), inventory, 0,
-                          tuple(node.id for node in nodes if node.id not in used), (),
+                          tuple(node.id for node in nodes if node.id not in used),
+                          (self._source_asset,) if self._source_asset else (),
                           source_kind="mesher_v3", ties=tuple(ties))
 
     @property

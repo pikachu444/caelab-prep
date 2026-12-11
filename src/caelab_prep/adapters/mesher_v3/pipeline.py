@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from dataclasses import dataclass
+import json
 from math import isfinite
 from numbers import Real
 import os
@@ -11,12 +12,14 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import RLock
 
+from caelab_prep.application.mesh_candidates import _sha
 from caelab_prep.cae_core.errors import PrepError
 
 from ..gmsh_backend import DependencyError, _GMSH_RUNTIME_HINT, _import_gmsh
 
 
 _sdk_lock = RLock()
+_CANDIDATE_ATTRIBUTE = "CAELabV3"
 
 
 @dataclass(frozen=True)
@@ -75,6 +78,57 @@ def _physical_parts(gmsh, plan):
         gmsh.model.setPhysicalName(dim, physical, f"Part_{owner}")
         parts.append(Part(owner, tuple(entities)))
     return parts
+
+
+def _candidate_attributes(solver_target, ties):
+    payload = json.dumps({
+        "version": 1, "solver_target": solver_target,
+        "ties": [(tie.slave_node_tags, tie.master_element_sides) for tie in ties],
+    }, separators=(",", ":"))
+    # Gmsh stores attributes as text lines, including in binary MSH.
+    return [payload[i:i + 256] for i in range(0, len(payload), 256)]
+
+
+def read_result(msh_path):
+    from .native_export import TieSurface, create_result
+
+    path = Path(msh_path).expanduser().resolve()
+    digest = _sha(path)
+    try:
+        gmsh = _import_gmsh()
+    except DependencyError as exc:
+        raise PrepError(exc.code, str(exc), exc.details) from exc
+    with _sdk_lock:
+        if gmsh.isInitialized():
+            raise PrepError("gmsh_session_busy", "Read a V3 mesh in a process with a free Gmsh session")
+        gmsh.initialize([], readConfigFiles=False, interruptible=False)
+        try:
+            gmsh.option.setNumber("General.Terminal", 0)
+            gmsh.open(str(path))
+            if _CANDIDATE_ATTRIBUTE not in gmsh.model.getAttributeNames():
+                raise PrepError("candidate_version", "Generate a new V3 candidate with embedded interface data.")
+            record = json.loads("".join(gmsh.model.getAttribute(_CANDIDATE_ATTRIBUTE)))
+            target = record["solver_target"]
+            if type(record["version"]) is not int or record["version"] != 1 or target not in ("calculix", "opencourant"):
+                raise PrepError("candidate_version", "Unsupported Mesher V3 candidate metadata.")
+            ties = tuple(TieSurface(tuple(slaves), tuple(tuple(side) for side in masters))
+                         for slaves, masters in record["ties"])
+            dim = gmsh.model.getDimension()
+            parts = tuple(Part(tag, tuple(map(int, gmsh.model.getEntitiesForPhysicalGroup(dim, tag))))
+                          for _, tag in gmsh.model.getPhysicalGroups(dim))
+            if not parts or any(gmsh.model.getPhysicalName(dim, p.original_entity) != f"Part_{p.original_entity}"
+                                for p in parts):
+                raise PrepError("invalid_candidate", "The V3 mesh has invalid physical part groups.")
+            result = create_result(gmsh, path, target, parts, (), ties, source_digest=digest)
+        except PrepError:
+            raise
+        except Exception as exc:
+            raise PrepError("invalid_candidate", "Cannot read the Mesher V3 candidate.", {"reason": str(exc)}) from exc
+        finally:
+            gmsh.finalize()
+    if _sha(path) != digest:
+        raise PrepError("candidate_changed", "The V3 mesh changed while being read.")
+    return result
 
 
 def generate(step_path, output_dir, target_size, order, mode, solver_target, allow_tet_fallback,
@@ -169,11 +223,13 @@ def generate(step_path, output_dir, target_size, order, mode, solver_target, all
                 raise PrepError("missing_tie_interface", "No independent tie interface on this model")
             audit_incidence(gmsh, ties)
             _check_cancel()
+            model.setAttribute(_CANDIDATE_ATTRIBUTE, _candidate_attributes(solver_target, ties))
             gmsh.write(str(staged))
             model.add("published")
             gmsh.merge(str(staged))
             mesh_volume, minimum = audit_current_model(gmsh, solver_target, order, target_size)
             result = create_result(gmsh, published, solver_target, parts, plan.defeature_audit, ties,
+                                   source_digest=_sha(staged),
                                    cad_volume=cad_volume, mesh_volume=mesh_volume, min_scaled_jacobian=minimum)
         finally:
             gmsh.finalize()

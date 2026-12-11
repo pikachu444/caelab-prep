@@ -210,6 +210,10 @@ class MeshCandidate:
     backend_version: str
 
     def to_native_mesh(self, dimension: int | None = None, *, length_unit: str | None = None) -> NativeMesh:
+        return self._to_native_mesh(dimension, length_unit=length_unit,
+                                    unsupported_ids=self.quality.unsupported_ids)
+
+    def _to_native_mesh(self, dimension=None, *, length_unit, unsupported_ids):
         dimension = self.dimension if dimension is None else dimension
         if type(dimension) is not int or dimension != self.dimension:
             raise PrepError("mesh_dimension", "Use the candidate's generated dimension; solid boundary facets are not shell elements.")
@@ -218,10 +222,11 @@ class MeshCandidate:
             raise PrepError("unknown_length_unit", "Assign mm, cm or m explicitly before adopting this mesh.")
         if self.length_unit != "unknown" and unit != self.length_unit:
             raise PrepError("unit_mismatch", "Changing the declared unit requires coordinate conversion, not relabeling.")
-        if not self.quality.passed:
+        problems = tuple(cell.element_id for cell in self.quality.cells if cell.problem is not None)
+        if problems or unsupported_ids:
             raise PrepError("mesh_quality", "The mesh has unsupported, inverted, degenerate or poor-quality elements.",
-                            {"element_ids": list(self.quality.problem_ids),
-                             "unsupported_ids": list(self.quality.unsupported_ids)})
+                            {"element_ids": list(problems + unsupported_ids),
+                             "unsupported_ids": list(unsupported_ids)})
         if self.dimension == 3 and any(item.role == "shell" for item in self.inventory):
             raise PrepError("mixed_dimension_mesh", "Free shell surfaces coexist with solids; mixed-dimensional adoption needs an explicit part policy.")
         elements = tuple(cell for cell in self.cells if cell.dimension == dimension)

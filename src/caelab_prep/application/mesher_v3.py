@@ -3,6 +3,13 @@
 from pathlib import Path
 
 
+def read_mesh_v3(msh_path: str | Path):
+    """Reopen a published V3 MSH with its physical parts and interface data."""
+    from caelab_prep.adapters.mesher_v3.pipeline import read_result
+
+    return read_result(msh_path)
+
+
 def generate_mesh_v3(
     step_path: str | Path,
     output_dir: str | Path,

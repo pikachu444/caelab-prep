@@ -169,7 +169,7 @@ def parser():
     export.add_argument("--end-time", type=float)
     export.add_argument("--output-interval", type=float, help="Animation interval in the declared working time unit")
     ccx = commands.add_parser("export-calculix", help="Export a generated mesh as a headless CalculiX include")
-    ccx.add_argument("path", type=Path, help="Generated mesh metadata.json")
+    ccx.add_argument("path", type=Path, help="Generated mesh metadata.json or Mesher V3 candidate.msh")
     ccx.add_argument("--output", type=Path, required=True, help="Destination mesh include (.inc)")
     ccx.add_argument("--length-unit", choices=("mm", "cm", "m"),
                      help="Declare unknown source units without rescaling coordinates")
@@ -267,9 +267,10 @@ def main(argv=None):
             return 0
         if args.command == "export-calculix":
             from .application.mesh_candidates import read_mesh_candidate
+            from .application.mesher_v3 import read_mesh_v3
             from .application.mesher_solver_gate import write_calculix_mesh_include
 
-            candidate = read_mesh_candidate(args.path)
+            candidate = read_mesh_v3(args.path) if args.path.suffix.lower() == ".msh" else read_mesh_candidate(args.path)
             parts = write_calculix_mesh_include(candidate, args.output, length_unit=args.length_unit,
                                                 overwrite=args.overwrite)
             _print({"output": str(args.output), "part_elsets": parts})

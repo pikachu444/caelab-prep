@@ -4322,6 +4322,11 @@ def _run_cold(case, step, out, h, threads, scale):
     )
     env = {**os.environ, "OMP_NUM_THREADS": str(threads), "OMP_DYNAMIC": "FALSE",
            "OPENBLAS_NUM_THREADS": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+    tests_dir = Path(__file__).resolve().parent
+    inherited = os.environ.get("PYTHONPATH", "").split(os.pathsep)
+    env["PYTHONPATH"] = os.pathsep.join(str(path) for path in (
+        tests_dir, tests_dir.parent / "src", *(Path(p).resolve() for p in inherited if p),
+    ))
     with ExitStack() as stack:
         if scale:
             attach, peak = stack.enter_context(_windows_job())
