@@ -33,7 +33,8 @@ a = Analysis(
     [str(entry)],
     pathex=[str(source / "src"), *map(str, dependency_paths)],
     binaries=[(str(dependencies / "Lib" / "gmsh-4.15.dll"), ".")],
-    datas=[(str(source / "THIRD_PARTY.md"), "notices")],
+    datas=[(str(source / name), "notices") for name in ("THIRD_PARTY.md", "LICENSE", "NOTICE")
+           if (source / name).is_file()],
     hiddenimports=[
         "caelab_prep.adapters.gmsh_worker",
         "caelab_prep.adapters.msh_worker",
