@@ -160,7 +160,10 @@ def _all_pytest_selections(workflow):
                 if match:
                     targets.append(match[1])
                 elif ".py" in arg:
-                    targets.append(arg)
+                    # A bare file name (for example under working-directory:
+                    # tests) is resolved to its repository test path.
+                    name = arg.split("/")[-1]
+                    targets.append(f"tests/{name}" if name.startswith("test_") else arg)
             yield job, targets or ["tests"], deselected
 
 
@@ -217,10 +220,14 @@ def _assert_required_nodes(workflow):
     # exceeds hosted-runner memory, so the whole test runs locally only.
     memory_nodes = {node for node in collected if node.startswith(REAL_SOLVER + "[")}
     assert memory_nodes, "test_real_solver_response must still be collected"
+    # Check every excluded node, not only the reference comparisons, against
+    # every command including filtered ones.
     for job, targets, deselected in _all_pytest_selections(workflow):
-        for node in memory_nodes:
+        for node in memory_nodes | CI_EXCLUSIONS.keys():
             if any(_selects(target, node) for target in targets) and not any(node.startswith(d) for d in deselected):
-                raise AssertionError(f"{MEMORY_REASON}: {node} may be scheduled in {job}")
+                if node in memory_nodes:
+                    raise AssertionError(f"{MEMORY_REASON}: {node} may be scheduled in {job}")
+                raise AssertionError(f"Excluded CI node is scheduled in {job}: {node} ({CI_EXCLUSIONS[node]})")
     active = collected - CI_EXCLUSIONS.keys() - memory_nodes
     required = {
         "calculix-equilibrium": {node for node in active if node.startswith(tuple(f"{f}::" for f in CALCULIX_FILES))},
