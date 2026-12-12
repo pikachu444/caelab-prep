@@ -27,7 +27,7 @@ Python 백엔드와 `MeshCandidateDialog`(`CAELab 메시 V3`)에서 STEP/BREP의
 | RAD 편집 | INCLUDE 원문 보존, LAW1 재료·shell/solid 단면·PART 관계의 지원 필드 생성·수정 |
 | 조건과 케이스 | 곡선, 집합, BCS, CLOAD, INIVEL/TRA, 제한된 INTER/TYPE7, 영속 해석 케이스와 시간·출력 설정 |
 | CAD·메시 | Gmsh tri3/tet4와 명시 planar quad/sweep hex8 recipe의 공통 후보 검토·채택·Undo·저장, quad/hex 분할 수·sweep layers 및 [단일 patch의 새 형상 recipe](docs/usage.md#recipe-geometry-fork) 편집과 [채택 recipe 동봉·새 후보 재생성](docs/usage.md#project-recipes), MSH 2.2/4.1 ASCII 가져오기와 [준비된 straight Tet10 opt-in](docs/usage.md#prepared-tet10), 지원 조건 안의 [CAD 후보 검토 교체](docs/usage.md#cad-replacement)·준비된 메시 교체·대상 재연결 |
-| 메시 수정 | 닫힌 native 범위의 절점 이동·[명시 merge](docs/usage.md#node-merge)·[셸 반전](docs/usage.md#shell-normal-flip)·[요소 삭제/새 고립 절점 처리](docs/usage.md#element-deletion)·[요소 PART 소유 이동](docs/usage.md#element-part-ownership), stale 집합의 검토와 [명시 Drop](docs/usage.md#mesh-target-drop). 실제 OS/VTK·물리 응답 확인 범위는 현재 상태에서 구분 |
+| 메시 수정 | 닫힌 native 범위의 절점 이동·[연결 셸 모핑](docs/usage.md#shell-node-morph)·[명시 merge](docs/usage.md#node-merge)·[셸 반전](docs/usage.md#shell-normal-flip)·[요소 삭제/새 고립 절점 처리](docs/usage.md#element-deletion)·[요소 PART 소유 이동](docs/usage.md#element-part-ownership), stale 집합의 검토와 [명시 Drop](docs/usage.md#mesh-target-drop). 실제 OS/VTK·물리 응답 확인 범위는 현재 상태에서 구분 |
 | 기하 검토 | [제한된 원통 홀·원통/원뿔 blend 후보](docs/usage.md#geometry-features)의 독립 검사, 후보 반경·재료 방향의 접선 증거와 읽기 전용 wireframe 선택. 지원 형상군과 실제 3D 확인 범위는 사용법·현재 상태에서 구분 |
 | 문서 | Undo/Redo, `.caeprep` 저장·재열기, RAD 및 Starter/Engine 내보내기 |
 | 공용 GUI | 같은 문서·명령을 사용하는 8개 프로그램별 표현, 단위 숫자·벡터·표·곡선 입력, 재료/곡선 갤러리와 부품 카탈로그 |
@@ -36,6 +36,8 @@ Python 백엔드와 `MeshCandidateDialog`(`CAELab 메시 V3`)에서 STEP/BREP의
 Python API에는 [meshing criteria JSON과 최소-edge 감사](docs/usage.md#meshing-criteria)가 있습니다. 독립 minimum을 SDK에 전달하고 실제 출력의 지원 선형 edge를 검사합니다. 일반 형상의 특징 인식·washer ring·fillet 억제·batch/자동 cleanup은 후속입니다.
 
 main에는 **절대좌표 절점 이동의 첫 구현**도 있습니다. 요소 품질과 영향 대상을 미리 검토하고 한 Undo로 적용합니다. 영향 집합을 명시적으로 재검토하기 전에는 native 출력을 막습니다. 다중 자원별 검토 의존성을 보존하며, 하중 시간함수와 작용점 모멘트의 실제 평가는 별도로 확인해야 합니다. 일반 메시 편집 전체의 완료본은 아닙니다.
+
+**Mesh → Move nodes / shell morph…**에서 선택 절점을 같은 변위로 이동하고 연결된 셸 주변을 Rings/Distance·Dome/Cone·Fade로 감쇠시키는 [모핑](docs/usage.md#shell-node-morph)을 사용할 수 있습니다. 분리 메시와 공유 PART·비셸 경계를 보존하고 변경 좌표·품질 검토 후 한 Undo로 적용합니다. 공개 동작을 참고한 자체 구현이며, 원제품 알고리즘 복원이나 Windows 드래그 동등성을 뜻하지 않습니다.
 
 집합 편집의 선택적 **Preview change…**는 명시 절점·요소 멤버의 출처와 변경 전후 조건 대상을 검토한 뒤 한 Undo로 적용합니다. 지원 native 참조 범위에서 하중 계수·접촉의 두 역할·초기속도 중복 대상을 표시합니다. 물리 응답이나 유효 초기상태를 계산하지 않으며, 전체 part 재배정 기능의 완료를 뜻하지 않습니다. 기존 직접 Apply와 새 검토 경로의 [사용 범위](docs/usage.md#group-member-review)를 구분합니다.
 

@@ -4,6 +4,7 @@ import re
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QHBoxLayout, QHeaderView,
                               QLabel, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem,
+                              QGroupBox, QGridLayout, QSpinBox, QDoubleSpinBox,
                               QTextBrowser, QVBoxLayout)
 
 from ..cae_core import PrepError
@@ -23,11 +24,11 @@ class NodeMoveDialog(QDialog):
         self._refs = []
         self._stamp = self._current_stamp()
         self.setObjectName("nodeMoveDialog")
-        self.setWindowTitle("Move nodes · absolute coordinates")
-        self.resize(900, 680)
-        self.setMinimumSize(640, 480)
+        self.setWindowTitle("Move nodes · coordinates and shell morph")
+        self.resize(900, 820)
+        self.setMinimumSize(640, 620)
         column = QVBoxLayout(self)
-        explanation = QLabel("Move nodes by absolute coordinates in the input deck's length unit.")
+        explanation = QLabel("Edit absolute coordinates, or use the listed nodes as seeds for a shell morph. All lengths use the input deck unit.")
         explanation.setWordWrap(True)
         column.addWidget(explanation)
         row = QHBoxLayout()
@@ -56,11 +57,54 @@ class NodeMoveDialog(QDialog):
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         for index in range(1, 5):
             self.table.horizontalHeader().setSectionResizeMode(index, QHeaderView.ResizeMode.ResizeToContents)
-        column.addWidget(self.table, 2)
+        column.addWidget(self.table, 1)
+        self.morph_group = QGroupBox("Morph connected shell nodes")
+        self.morph_group.setCheckable(True)
+        self.morph_group.setChecked(False)
+        grid = QGridLayout(self.morph_group)
+        self.displacement = []
+        for axis in range(3):
+            grid.addWidget(QLabel(f"Δ{'XYZ'[axis]} ({self.length_unit})"), 0, axis * 2)
+            editor = NumericEdit(0, unit=self.length_unit)
+            editor.setAccessibleName(f"Morph {'XYZ'[axis]} displacement")
+            self.displacement.append(editor)
+            grid.addWidget(editor, 0, axis * 2 + 1)
+        self.morph_measure = QComboBox()
+        self.morph_measure.addItem("Rings", "rings")
+        self.morph_measure.addItem("Distance", "distance")
+        self.morph_rings = QSpinBox()
+        self.morph_rings.setRange(1, 30)
+        self.morph_rings.setValue(5)
+        self.morph_rings.setAccessibleName("Morph ring count")
+        self.morph_radius = NumericEdit(10, unit=self.length_unit, minimum=0)
+        self.morph_radius.setAccessibleName("Morph radius")
+        self.morph_radius.setToolTip("Nodes at or beyond this distance along connected shell edges remain fixed.")
+        for column_index, (label, widget) in enumerate((("Measure by", self.morph_measure),
+                ("Rings", self.morph_rings), (f"Radius ({self.length_unit})", self.morph_radius))):
+            grid.addWidget(QLabel(label), 1, column_index * 2)
+            grid.addWidget(widget, 1, column_index * 2 + 1)
+        self.morph_shape = QComboBox()
+        self.morph_shape.addItem("Dome", "dome")
+        self.morph_shape.addItem("Cone", "cone")
+        self.morph_fade = QDoubleSpinBox()
+        self.morph_fade.setDecimals(4)
+        self.morph_fade.setRange(1.0001, 10)
+        self.morph_fade.setValue(1.25)
+        self.morph_fade.setSingleStep(.25)
+        self.morph_fade.setAccessibleName("Morph fade")
+        self.morph_fade.setToolTip("Higher values reduce the surrounding displacement more quickly.")
+        grid.addWidget(QLabel("Shape"), 2, 0)
+        grid.addWidget(self.morph_shape, 2, 1)
+        grid.addWidget(QLabel("Fade"), 2, 2)
+        grid.addWidget(self.morph_fade, 2, 3)
+        hint = QLabel("Each seed moves by the same displacement. Shared part boundaries and non-shell attachments stay fixed.")
+        hint.setWordWrap(True)
+        grid.addWidget(hint, 3, 0, 1, 6)
+        column.addWidget(self.morph_group)
         self.preview = QTextBrowser()
         self.preview.setObjectName("nodeMoveImpactPreview")
         self.preview.setAccessibleName("Quality and reference impact preview")
-        column.addWidget(self.preview, 1)
+        column.addWidget(self.preview, 2)
         self.status = QLabel("Choose a source file and add nodes, or use the current node selection.")
         self.status.setWordWrap(True)
         column.addWidget(self.status)
@@ -85,7 +129,25 @@ class NodeMoveDialog(QDialog):
         self._unsubscribe = session.subscribe(self.sessionEvent.emit)
         self.finished.connect(self._finished)
         self.destroyed.connect(self._unsubscribe)
-        self._sync()
+        self.morph_group.toggled.connect(self._morph_options_changed)
+        self.morph_measure.currentIndexChanged.connect(self._morph_options_changed)
+        self.morph_shape.currentIndexChanged.connect(self._invalidate)
+        self.morph_rings.valueChanged.connect(self._invalidate)
+        self.morph_fade.valueChanged.connect(self._invalidate)
+        self.morph_radius.textChanged.connect(self._invalidate)
+        for editor in self.displacement:
+            editor.textChanged.connect(self._invalidate)
+        self._morph_options_changed()
+
+    def _morph_options_changed(self):
+        morph = self.morph_group.isChecked()
+        distance = self.morph_measure.currentData() == "distance"
+        self.morph_radius.setEnabled(distance)
+        self.morph_rings.setEnabled(not distance)
+        for row in range(self.table.rowCount()):
+            for column in range(2, 5):
+                self.table.cellWidget(row, column).setEnabled(not morph)
+        self._invalidate()
 
     def _current_stamp(self):
         return self.session.document.id, self.session.document.revision, self.session._document_epoch
@@ -132,6 +194,7 @@ class NodeMoveDialog(QDialog):
                 editor = NumericEdit(value, unit=self.length_unit)
                 editor.setAccessibleName(f"Node {ref['local_id']} {'XYZ'[axis]} absolute coordinate")
                 editor.textChanged.connect(self._invalidate)
+                editor.setEnabled(not self.morph_group.isChecked())
                 self.table.setCellWidget(row, axis + 2, editor)
         self.status.setText(f"{len(self._refs)} nodes. Edit coordinates, then preview the complete move.")
 
@@ -165,14 +228,22 @@ class NodeMoveDialog(QDialog):
         try:
             self._guard()
             self._invalidate()
-            updates = [{"reference": ref, "position": [self.table.cellWidget(row, axis + 2).numeric_value() for axis in range(3)]}
-                       for row, ref in enumerate(self._refs)]
-            self._plan = self.session.plan_node_move(updates, length_unit=self.length_unit)
+            if self.morph_group.isChecked():
+                self._plan = self.session.plan_node_morph(self._refs,
+                    [editor.numeric_value() for editor in self.displacement], length_unit=self.length_unit,
+                    rings=self.morph_rings.value(), fade=self.morph_fade.value(),
+                    shape=self.morph_shape.currentData(), measured_by=self.morph_measure.currentData(),
+                    radius=self.morph_radius.numeric_value() if self.morph_measure.currentData() == "distance" else None)
+            else:
+                updates = [{"reference": ref, "position": [self.table.cellWidget(row, axis + 2).numeric_value() for axis in range(3)]}
+                           for row, ref in enumerate(self._refs)]
+                self._plan = self.session.plan_node_move(updates, length_unit=self.length_unit)
             count = len(self._plan["nodes"])
             lines = [f"{count} {'node' if count == 1 else 'nodes'} will move. No IDs or memberships will be changed.", "", "Affected element quality (before → after):"]
             metrics = {"normalized_length": "Line quality", "triangle_mean_ratio": "Triangle mean ratio",
                        "tet_mean_ratio": "Tetrahedron mean ratio", "quad_min_corner_scaled_jacobian": "Minimum corner Jacobian",
-                       "hex_min_scaled_jacobian_27": "Minimum brick Jacobian (27 samples)"}
+                       "hex_min_scaled_jacobian_27": "Minimum brick Jacobian (27 samples)",
+                       "quad_min_projected_scaled_jacobian": "Minimum projected quad Jacobian"}
             old = {item["element"]["resource_id"] + ":" + str(item["element"]["local_id"]): item for item in self._plan["quality_before"]}
             for item in self._plan["quality_after"]:
                 ref = item["element"]
@@ -180,6 +251,15 @@ class NodeMoveDialog(QDialog):
                 lines.append(f"Element {ref['local_id']}: {metrics[item['metric']]} {previous['value']:.6g} → {item['value']:.6g}")
                 if item["metric"] == "normalized_length":
                     lines.append(f"    Length: {previous['signed_measure']:.6g} → {item['signed_measure']:.6g} {self.length_unit}")
+            if "morph" in self._plan:
+                morph = self._plan["morph"]
+                lines.extend(("", f"Morph: {morph['seed_count']} seeds; {morph['shape'].title()}, {morph['measured_by'].title()}, fade {morph['fade']:g}.",
+                              f"Coordinates in {self.length_unit} (before → after):"))
+                for node in self._plan["nodes"]:
+                    source = self.session.document.resources[node["reference"]["resource_id"]].name
+                    before = ", ".join(repr(value) for value in node["before"])
+                    after = ", ".join(repr(value) for value in node["after"])
+                    lines.append(f"{source} / node {node['reference']['local_id']}: ({before}) → ({after})")
             lines.extend(("", f"{len(self._plan['stale_targets'])} explicit target groups will require geometry review before native export."))
             for card_id in self._plan["stale_targets"]:
                 card = self.session._find_card(card_id).card(card_id)
@@ -201,6 +281,15 @@ class NodeMoveDialog(QDialog):
                                                   expected_document_id=self._plan["document_id"])
             self._plan = None
             self._stamp = self._current_stamp()
+            view = self.session.mesh_view()
+            points = dict(zip(view["node_ids"], view["points"]))
+            for row, ref in enumerate(self._refs):
+                for axis, value in enumerate(points[ref["local_id"]]):
+                    editor = self.table.cellWidget(row, axis + 2)
+                    blocked = editor.blockSignals(True)
+                    # Escape must return to the applied coordinate, not an older one.
+                    editor.accept_value(repr(value))
+                    editor.blockSignals(blocked)
             self.reviewed.setChecked(False)
             self._sync()
             self.status.setText("Coordinates applied in one Undo. Use Mesh → Replace prepared mesh / reconnect targets… to review affected groups before export.")

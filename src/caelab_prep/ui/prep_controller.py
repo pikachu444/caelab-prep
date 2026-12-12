@@ -136,7 +136,7 @@ class PrepController:
         self.prepared_mesh_action = self._action(
             "mesh", "Replace prepared mesh / reconnect targets…", self.open_prepared_mesh,
             action_id="mesh.replace_prepared")
-        self.node_move_action = self._action("mesh", "Move nodes to coordinates…", self.open_node_move,
+        self.node_move_action = self._action("mesh", "Move nodes / shell morph…", self.open_node_move,
                                              action_id="mesh.move_nodes")
         self.node_merge_action = self._action("mesh", "Merge nodes with tolerance…", self.open_node_merge,
                                               action_id="mesh.merge_nodes")

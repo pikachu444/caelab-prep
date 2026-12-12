@@ -27,7 +27,7 @@ def copied_model(tmp_path, *, triangular=False, tail="", property_id=21, extra="
             nodes = [1, 2, 3] if triangular else [1, 2, 3, 4]
             rows[index] = "".join(f"{value:10}" for value in [77, *nodes]) + tail + "\r\n"
         if warped and row[:10].strip() == "3":
-            rows[index] = row[:50] + f"{1.:20g}" + "\r\n"
+            rows[index] = row[:50] + f"{float(warped):20g}" + "\r\n"
     (tmp_path / "mesh.inc").write_bytes("".join(rows).encode("latin1"))
     (tmp_path / "model_0000.rad").write_text(root, encoding="latin1")
     session = PrepSession(); session.open_rad(tmp_path / "model_0000.rad")
@@ -162,7 +162,13 @@ def test_apply_rejects_stale_or_cancelled_plan(change):
 @pytest.mark.parametrize("bad", ["property", "warped", "pressure"])
 def test_unsupported_profile_is_rejected_before_preview(tmp_path, bad):
     session = copied_model(tmp_path, property_id=23 if bad == "property" else 21,
-        warped=bad == "warped", extra="/PLOAD/123\nUnsupported pressure\n" if bad == "pressure" else "")
+        warped=50. if bad == "warped" else False, extra="/PLOAD/123\nUnsupported pressure\n" if bad == "pressure" else "")
     before = state(session)
     with pytest.raises(PrepError): session.plan_shell_normal_flip([shell_ref(session)])
     assert state(session) == before
+
+
+def test_mildly_warped_quad_can_be_flipped_like_a_morphed_one(tmp_path):
+    session = copied_model(tmp_path, warped=1.)
+    review = session.plan_shell_normal_flip([shell_ref(session)])
+    session.apply_shell_normal_flip(review["plan_id"])

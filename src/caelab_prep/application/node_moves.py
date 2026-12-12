@@ -5,8 +5,9 @@ from dataclasses import asdict
 from uuid import uuid4
 
 from ..cae_core import PrepError
+from ..cae_core.morph import MorphError, ShellFace, shell_morph_field
 from ..radioss.assembly import ELEMENTS, ELEMENT_NAMESPACE, GROUPS, inspect
-from ..radioss.deck import number
+from ..radioss.deck import coordinate_text, number
 from ..radioss.modeling import ELEMENT_ALIASES, native_identity, load_direction
 from ..radioss.relations import coordinate_frame
 from . import mesh_edit_candidates as edits
@@ -97,8 +98,50 @@ class NodeMoveCommands:
         self._mesh_edit_snapshot_cache = snapshot
         return snapshot
 
+    def plan_node_morph(self, seed_refs, displacement, *, length_unit, rings=5,
+                        fade=1.25, shape="dome", measured_by="rings", radius=None):
+        """Preview an independently defined, topology-limited shell morph."""
+        with self._lock:
+            self._check_model_edit(None, None)
+            # A failed request cannot leave an earlier move available to apply.
+            self._node_move_plan = None
+            try:
+                snapshot = self._mesh_edit_snapshot()
+                if length_unit != snapshot.length_unit:
+                    raise PrepError("unit_mismatch", "Displacement and radius must use the input deck's length unit.")
+                if not isinstance(seed_refs, (tuple, list)):
+                    raise PrepError("invalid_morph_seeds", "Provide source-qualified seed node references.")
+                seeds = tuple(edits.Ref(**ref) for ref in seed_refs)
+                faces, fixed = [], set()
+                for cell in snapshot.cells:
+                    if cell.family in ("SH3N", "SHELL"):
+                        faces.append(ShellFace(cell.part, cell.nodes))
+                    else:
+                        fixed.update(cell.nodes)
+                        if cell.orientation_node is not None:
+                            fixed.add(cell.orientation_node)
+                field = shell_morph_field({node.ref: node.xyz for node in snapshot.nodes}, faces, seeds,
+                    displacement, rings=rings, fade=fade, shape=shape, measured_by=measured_by,
+                    radius=radius, fixed_nodes=fixed)
+                updates = [{"reference": asdict(ref), "position": xyz} for ref, xyz in field.positions.items()]
+                result = self._plan_node_move(updates, length_unit=length_unit, allow_warped_quads=True)
+            except (MorphError, edits.MeshEditError) as exc:
+                raise PrepError(exc.code, str(exc)) from exc
+            except (KeyError, TypeError, ValueError) as exc:
+                raise PrepError("invalid_node_morph", "Morph coordinates, options or native references could not be verified.",
+                                {"reason": str(exc)}) from exc
+            result["morph"] = {"seed_count": len(seeds), "moved_count": len(result["nodes"]),
+                "fixed_count": len(field.fixed_nodes), "measured_by": measured_by,
+                "rings": rings if measured_by == "rings" else None,
+                "radius": radius if measured_by == "distance" else None, "fade": fade, "shape": shape,
+                "displacement": list(displacement)}
+            return result
+
     def plan_node_move(self, updates, *, length_unit):
         """Preview absolute positions, preserving source-qualified node identity."""
+        return self._plan_node_move(updates, length_unit=length_unit)
+
+    def _plan_node_move(self, updates, *, length_unit, allow_warped_quads=False):
         with self._lock:
             self._check_model_edit(None, None)
             try:
@@ -115,8 +158,18 @@ class NodeMoveCommands:
                     xyz = tuple(update["position"])
                     edits.point(xyz)
                     # Validate the coordinates that will actually fit in native fields.
-                    positions[ref] = tuple(float(format(value, ".12g")) for value in xyz)
-                candidate = edits.move_nodes(snapshot, positions, length_unit=length_unit)
+                    current = snapshot._nodes[ref].xyz if ref in snapshot._nodes else (None,) * 3
+                    positions[ref] = tuple(old if value == old else float(coordinate_text(value))
+                                           for value, old in zip(xyz, current))
+                requested = {edits.Ref(**update["reference"]): update["position"] for update in updates}
+                known = [ref for ref in positions if ref in snapshot._nodes]
+                largest = max((abs(new - old) for ref in known
+                               for new, old in zip(requested[ref], snapshot._nodes[ref].xyz)), default=0)
+                if any(abs(new - wanted) > 1e-3 * largest for ref in known
+                       for new, wanted in zip(positions[ref], requested[ref])):
+                    raise PrepError("coordinate_precision",
+                                    "These coordinates are too large for the native field to hold this displacement.")
+                candidate = edits.move_nodes(snapshot, positions, length_unit=length_unit, allow_warped_quads=allow_warped_quads)
                 states = self._node_move_states(candidate)
                 self._validate_dependent_condition_states({rid: state for rid, state in states.items()
                                                            if rid != self._relations_resource().id})
