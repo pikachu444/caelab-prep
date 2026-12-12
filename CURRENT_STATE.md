@@ -1,6 +1,14 @@
 # 현재 구현과 남은 작업
 
-실행 순서는 [단계 계획 앞부분](docs/execution-stages.md#execution-order)을 따릅니다. 첫 코드는 D03 표시 갱신이며 D23/D38의 기존 과업 확인, D24/D25 성능·편집 확대, D26–D31 메시·8제품 후속, D19 재료 적용, D33/D34/D36 실제 환경·전체 인수까지 이어갑니다. 이 문서의 N01–N26 상태와 7/16/3 분류는 유지합니다.
+<a id="next-work"></a>
+
+**다음 작업 순서(2026-12-12)는 Workbench의 [작업 재개 문서](https://github.com/pikachu444/caelab-workbench/blob/main/NEXT_SESSION.md#remaining-order)가 정합니다.** 두 저장소의 진행표와 순서를 그 문서 하나에서 관리합니다. Prep 저장소에서 바로 이어갈 일은 다음과 같습니다.
+
+1. [#98](https://github.com/pikachu444/caelab-prep/issues/98) 큰 기준 해석을 CalculiX 반복 해법으로 바꿔 CI에 되돌리기
+2. [#92](https://github.com/pikachu444/caelab-prep/issues/92) 모델 트리 이름 잘림과 선택 강조색, [#93](https://github.com/pikachu444/caelab-prep/issues/93) 창 시작 시간, [#94](https://github.com/pikachu444/caelab-prep/issues/94) 충돌 해석 최소 시간 간격 안내
+3. CI에서 제외한 산업·실무 CAD 메시의 품질 실패. 실제 결함이며 목록은 [prep-tests.yml](.github/workflows/prep-tests.yml)의 `--deselect`에 있습니다.
+
+[단계 계획](docs/execution-stages.md#execution-order)은 2026-11-12 기준입니다. 첫 작업으로 적힌 D03은 끝났으므로 요구와 완료 조건을 확인할 때만 씁니다. 이 문서의 N01–N26 상태와 7/16/3 분류는 유지합니다.
 
 ## 쉘 모핑 — 2026-12-12 반영
 
@@ -377,6 +385,8 @@ Windows document 작업의 성공이 OS 실조작·새 설치·원제품 T1–T6
 
 ## 남은 작업과 완료 기준
 
+아래 표는 N 항목별 상태와 완료 기준이다. 지금 이어갈 순서는 [문서 첫머리](#next-work)를 따른다.
+
 지원 범위의 구현·병합 7행, 제품·플랫폼 부분 구현/검증 16행, SDK·연구 부분 실증 3행이다. 부분 구현 16행에는 N13의 로컬 후보, N18의 집합 검토·명시 native merge와 N24/N25의 제한된 공통 채택 API/GUI가 포함된다. N03–N10·N12–N14·N22–N26의 외부 비교/Windows/SDK 조건은 다른 분류와 겹치므로 별도로 더하지 않는다. 한 행의 제한된 성공은 R1–R4 또는 G0–G4 전체 완료가 아니다.
 
 | ID | 작업 / 기존 요구 | 구현 결과 | 실제 검증 / 확인 작업 | 완료 기준·외부 조건·대안 |
@@ -625,7 +635,7 @@ PR29 `89ef36b`는 정확한 head의 필수 CI 10개 job과 독립 검토 후 mai
 
 ## 작업을 이어갈 때
 
-README → DESIGN의 R/T/G → 이 표 → 해당 기술 절과 코드를 읽는다. 실제 HEAD·dirty·환경을 위 코드 기준과 대조하고 해당 N 행의 첫 미완료 작업을 진행한다. 공통 파일의 편집자는 한 명으로 정하며 기존 작업을 보존한다. 원제품 접근이나 Windows 후속 확인을 기다리는 동안 독립 가능한 구현을 진행한다.
+README → DESIGN의 R/T/G → 이 표 → 해당 기술 절과 코드를 읽는다. 실제 HEAD·dirty·환경을 위 코드 기준과 대조하고 [다음 작업](#next-work)의 첫 미완료 항목을 진행하며, 관련 N 행의 완료 기준을 확인한다. 공통 파일의 편집자는 한 명으로 정하며 기존 작업을 보존한다. 원제품 접근이나 Windows 후속 확인을 기다리는 동안 독립 가능한 구현을 진행한다.
 
 ### 현재 → 다음 → 그다음 (2026-11-03 #19 기록, 이후 배정은 Gemini 총괄)
 
