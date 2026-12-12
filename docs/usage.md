@@ -247,7 +247,26 @@ STEP/XAO 검사 체적을 비교할 때는 `python scripts/evaluation/geometry_v
 
 고정 L의 87절점/36 Tet10은 한 Undo·v6·새 Python 재열기·RAD 재해석과 첫 Windows Starter에서 총질량 `2.34e-8 Mg`를 확인했습니다. 첫 reader 확인은 Engine 파일 부재 경고1을 남겼습니다. 후속 케이스 내보내기 누락을 `04d9233`에서 수정한 뒤, 같은 메시의 명시 all87 집합·YZ 구속·초기 Vx2.5를 저장·새 프로세스 재열기·선택 케이스의 Starter/Engine 출력으로 확인했습니다. 각 한 번의 실제 실행은 오류0·경고0, Engine 44 cycles 정상 종료이며 초기 KE `7.3125e-8 N·mm`가 기준과 일치했습니다. 제품 Engine 원문과 관측용 `/TFILE/4` 추가본은 구분합니다. T01은 생성됐지만 Windows에 기존 converter/reader가 없어 시간별 운동량·에너지 유지·최종 표본시간의 전체 응답 판정은 미확인입니다. 실제 VTK 렌더/픽·OS 입력·frozen 확인도 남습니다. Qt offscreen 조작·미리보기 10슬롯 데이터와 VTK cell의 edge 순서 검사는 이 실제 화면 확인을 대신하지 않습니다. 폐표면 자동생성의 [F1 품질 미달](mesher-feasibility-roadmap.md#2026-11-03-폐삼각표면-auto-tet-f1)도 별도로 유지합니다.
 
-main에 병합된 **Mesh → Move nodes to coordinates…**에서는 소스와 절점 ID를 선택하고 입력 덱 길이 단위의 절대좌표를 입력합니다. **Preview move**에서 품질과 영향 대상을 확인하고 **Apply move**로 확정합니다. ID·연결·집합 멤버를 보존해도 하중 작용점과 접촉 간격은 달라질 수 있습니다. 영향 집합은 **Replace prepared mesh / reconnect targets…**에서 명시적으로 검토하기 전까지 native 출력을 막습니다. 다중 자원에서는 집합별 실제 변경 자원에 검토 상태를 연결합니다. API의 하중 진단은 시간함수 평가 전 계수이며 실제 시각의 힘·모멘트나 작용점 모멘트를 계산한 결과가 아닙니다. 일반 메시 편집 전체의 완료본은 아닙니다.
+**Mesh → Move nodes / shell morph…**에서는 소스와 절점 ID를 선택하고 입력 덱 길이 단위의 절대좌표를 입력합니다. **Preview move**에서 품질과 영향 대상을 확인하고 **Apply move**로 확정합니다. ID·연결·집합 멤버를 보존해도 하중 작용점과 접촉 간격은 달라질 수 있습니다. 영향 집합은 **Replace prepared mesh / reconnect targets…**에서 명시적으로 검토하기 전까지 native 출력을 막습니다. 다중 자원에서는 집합별 실제 변경 자원에 검토 상태를 연결합니다. API의 하중 진단은 시간함수 평가 전 계수이며 실제 시각의 힘·모멘트나 작용점 모멘트를 계산한 결과가 아닙니다. 일반 메시 편집 전체의 완료본은 아닙니다.
+
+<a id="shell-node-morph"></a>
+
+### 연결된 셸 절점 모핑
+
+**Mesh → Move nodes / shell morph…**에서 소스와 절점 ID를 넣거나 **Use selected nodes**를 누르고 **Morph connected shell nodes**를 켭니다. 목록의 절점은 seed가 되며 **ΔX·ΔY·ΔZ**만큼 함께 이동합니다. 주변 SH3N/SHELL 절점은 연결과 감쇠 설정에 따라 덜 이동합니다. 입력 덱 길이 단위로 변위를 입력하고 **Preview move**에서 실제 저장될 변경 전후 좌표·품질·영향 집합을 확인한 뒤 **Apply move**로 적용합니다. 옵션을 바꾸거나 문서가 바뀌면 이전 검토는 무효입니다. 이 첫 UI는 수치 입력·검토·적용 방식이며 화면 드래그 모핑은 구현하지 않았습니다.
+
+| 설정 | 실제 동작 |
+| --- | --- |
+| Rings (1–30, 기본 5) | 같은 요소에 속한 모든 절점을 한 층 이웃으로 셉니다. quad 대각 꼭짓점도 한 층입니다. N이면 seed와 1…N−1층만 이동하고 N층은 정확히 고정됩니다. 1이면 seed만 이동합니다. |
+| Distance / Radius | 셸 둘레 edge 길이의 최단 경로로 거리를 셉니다. Radius는 입력 덱 길이 단위의 물리 반경이며, 반경 이상은 고정됩니다. quad 대각선은 경로에 넣지 않습니다. 이 모드에서는 Rings를 사용하지 않습니다. |
+| Fade (>1–10, 기본 1.25) | 높을수록 주변 변위가 빠르게 줄어듭니다. |
+| Dome / Cone | Dome은 완만한 감쇠, Cone은 지수 항을 포함한 감쇠입니다. 여러 seed가 있으면 가장 가까운 seed의 거리 하나로 가중치를 정하며 변위를 더하지 않습니다. |
+
+실제 연결이 없는 겹친 메시·분리 component는 위치가 같아도 영향받지 않습니다. 서로 다른 PART가 공유하는 절점과 비셸 요소의 연결 절점·BEAM 방향절점은 고정되며 그 절점을 통해 전파하지 않습니다. 이런 절점을 seed로 고르면 거부합니다. 이 고정 경계는 자동 분리·용접이나 전체 edge 잠금 기능이 아닙니다. native ID·연결·집합 멤버와 원본 파일 바이트는 유지합니다. Apply는 한 Undo이며 Undo/Redo·프로젝트 저장·새 프로세스 재열기에서도 좌표와 stale 검토를 보존합니다. 영향 집합의 명시 재연결 전에는 native 출력을 막습니다.
+
+모핑의 quad 품질 검사는 bilinear 면의 중심 법선에 투영한 scaled Jacobian을 중심과 네 모서리에서 계산합니다. 각 투영 Jacobian은 양수이고 최솟값이 0.1 이상이어야 합니다. 최대 꼭짓점 거리로 정규화한 좌표의 signed Jacobian이 1e−12 이하이면 거부합니다. 중심 법선과 각 모서리 법선의 각도가 **30° 이하**인 보수적 한계도 적용합니다. 여기서 warpage는 이 법선 각도이며 solver의 고유 warpage 정의나 허용 판정이 아닙니다. 변경 전후 quad의 중심 법선 사이가 90° 이상이면 암묵적 법선 반전으로 거부합니다. triangle은 기존 품질·법선 검사를 사용합니다. 절대좌표 이동·법선 반전·PART 이동 같은 다른 편집에서는 평면 quad가 평면으로 남아야 합니다. 이미 휘어 있는 quad는 모핑과 같은 검사를 통과하면 편집할 수 있습니다.
+
+개발 API는 `session.plan_node_morph(seed_refs, displacement, length_unit="mm", rings=5, fade=1.25, shape="dome", measured_by="rings", radius=None)`와 기존 `apply_node_move`·`cancel_node_move`를 사용합니다. `length_unit`은 입력 덱 단위와 같아야 하며 자동 환산하지 않습니다. 독립 solver-neutral kernel은 `cae_core.morph`에 있습니다. 정규화 거리 t에 대해 자체 Dome식은 `((1−t)²(1+2t))^fade`, Cone식은 `exp(−fade·t)(1−t)`이고 t=0은 정확히 1, t≥1은 정확히 0입니다. BeidPrep 공개 설명의 옵션·행동을 참고해 자체 구현한 식으로 원본 알고리즘을 복원한 것이 아닙니다. 특히 명시적 물리 Radius 입력과 둘레 edge 최단 경로는 자체 설계이며 원제품 Distance와 동일하다고 주장하지 않습니다. 이 구현의 Measure 기본값은 Rings이고 공개 매뉴얼의 Distance 기본값과 다릅니다. Linux Qt 위젯·native 저장/출력 검증은 Windows 드래그 조작·solver 응답의 동등성 검증이 아닙니다.
 
 <a id="group-member-review"></a>
 

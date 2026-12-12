@@ -264,12 +264,44 @@ def _hex_jacobian(p,xi,eta,zeta):
     determinant=dot(columns[0],cross(columns[1],columns[2]));denominator=math.prod(norm(x) for x in columns)
     return determinant,determinant/denominator if denominator else 0.
 
-def _quality(cell,lookup):
-    try: return _quality_impl(cell,lookup)
+# Morph-only conservative surface policy: no corner normal may tilt more than
+# 30 degrees from the bilinear center normal. This is not a solver acceptance limit.
+MORPH_QUAD_MAX_NORMAL_ANGLE_DEGREES = 30.0
+
+
+def _quad_tangents(p,xi,eta):
+    signs=((-1,-1),(1,-1),(1,1),(-1,1))
+    derivatives=[(sx*(1+sy*eta)/4,sy*(1+sx*xi)/4) for sx,sy in signs]
+    origin=p[0];relative=[sub(x,origin) for x in p]
+    return tuple(tuple(sum(relative[i][k]*derivatives[i][j] for i in range(4))
+                       for k in range(3)) for j in range(2))
+
+
+def _quad_center_normal(p):
+    return cross(*_quad_tangents(p,0.,0.))
+
+
+def _warped_quad_quality(p):
+    reference=_quad_center_normal(p);length=norm(reference)
+    if length<=1e-12: return 0.,0.,['inverted_or_degenerate']
+    normal=scale(reference,1/length);values=[];problems=[]
+    cosine_limit=math.cos(math.radians(MORPH_QUAD_MAX_NORMAL_ANGLE_DEGREES))
+    for xi,eta in ((0.,0.),(-1.,-1.),(1.,-1.),(1.,1.),(-1.,1.)):
+        a,b=_quad_tangents(p,xi,eta);area_vector=cross(a,b)
+        magnitude=norm(area_vector);signed=dot(area_vector,normal);den=norm(a)*norm(b)
+        values.append(signed/den if den else 0.)
+        if signed<=1e-12: problems.append('inverted_or_degenerate')
+        if magnitude and signed/magnitude<cosine_limit-1e-12: problems.append('excessive_quad_warpage')
+    # Exact signed area projected onto the center-normal plane.
+    return min(values),4*length,problems
+
+
+def _quality(cell,lookup,*,allow_warped_quads=False):
+    try: return _quality_impl(cell,lookup,allow_warped_quads=allow_warped_quads)
     except (OverflowError,ZeroDivisionError):
         return Quality(cell.ref,'geometry',0.,0.,('nonfinite_geometry',))
 
-def _quality_impl(cell,lookup):
+def _quality_impl(cell,lookup,*,allow_warped_quads=False):
     if cell.family not in ARITY: return Quality(cell.ref,'unsupported',0,0,('unsupported_quality_profile',))
     if len(cell.nodes)!=ARITY[cell.family] or len(set(cell.nodes))!=len(cell.nodes):
         return Quality(cell.ref,'connectivity',0,0,('repeated_or_wrong_connectivity',))
@@ -298,16 +330,21 @@ def _quality_impl(cell,lookup):
         q=12*(3*abs(volume))**(2/3)/den;measure=volume*size**3;metric='tet_mean_ratio'
         if volume<=1e-12: problems.append('inverted_or_degenerate')
     elif cell.family=='SHELL':
-        reference=cross(s[1],s[2]);length=norm(reference);metric='quad_min_corner_scaled_jacobian'
-        if length<=1e-12: problems.append('degenerate');normal=(0.,0.,0.)
-        else: normal=scale(reference,1/length)
-        values=[]
-        for i in range(4):
-            a,b=sub(s[(i+1)%4],s[i]),sub(s[(i-1)%4],s[i]);den=norm(a)*norm(b)
-            values.append(dot(cross(a,b),normal)/den if den else 0.)
-        q=min(values);measure=sum(dot(cross(s[i],s[i+1]),normal)/2 for i in (1,2))*size**2
-        if abs(dot(s[3],normal))>1e-8: problems.append('unsupported_warped_quad')
-        if q<=1e-12: problems.append('inverted_or_degenerate')
+        if allow_warped_quads:
+            q,measure,quad_problems=_warped_quad_quality(s)
+            measure*=size**2;problems.extend(quad_problems)
+            metric='quad_min_projected_scaled_jacobian'
+        else:
+            reference=cross(s[1],s[2]);length=norm(reference);metric='quad_min_corner_scaled_jacobian'
+            if length<=1e-12: problems.append('degenerate');normal=(0.,0.,0.)
+            else: normal=scale(reference,1/length)
+            values=[]
+            for i in range(4):
+                a,b=sub(s[(i+1)%4],s[i]),sub(s[(i-1)%4],s[i]);den=norm(a)*norm(b)
+                values.append(dot(cross(a,b),normal)/den if den else 0.)
+            q=min(values);measure=sum(dot(cross(s[i],s[i+1]),normal)/2 for i in (1,2))*size**2
+            if abs(dot(s[3],normal))>1e-8: problems.append('unsupported_warped_quad')
+            if q<=1e-12: problems.append('inverted_or_degenerate')
     else:
         metric='hex_min_scaled_jacobian_27';samples=[_hex_jacobian(s,*t) for t in product((-1.,0.,1.),repeat=3)]
         q=min(x[1] for x in samples)
@@ -336,7 +373,7 @@ def _members_as_nodes(snapshot,group):
     cells=[snapshot._cells[r] for r in group.members] if group.member_kind=='element' else [c for c in snapshot.cells if c.part in group.members]
     return frozenset(n for c in cells for n in c.nodes)
 
-def _finish(candidate,affected_cells,*,normal_flip=False,contact_dependencies=()):
+def _finish(candidate,affected_cells,*,normal_flip=False,contact_dependencies=(),allow_warped_quads=False):
     base=candidate.base;node_updates={n.ref:n for n in candidate.node_updates};cell_updates={c.ref:c for c in candidate.cell_updates}
     added_nodes={n.ref:n for n in candidate.added_nodes};added_cells={c.ref:c for c in candidate.added_cells}
     split_map=dict(candidate.split_cells)
@@ -345,14 +382,21 @@ def _finish(candidate,affected_cells,*,normal_flip=False,contact_dependencies=()
         if r in deleted_nodes: raise KeyError(r)
         return node_updates.get(r) or added_nodes.get(r) or base._nodes[r]
     def cell_after(r): return added_cells.get(r) or cell_updates.get(r) or base._cells[r]
-    before=tuple(_quality(base._cells[r],base._nodes.__getitem__) for r in sorted(affected_cells))
-    after=tuple(_quality(cell_after(r),node) for r in sorted((affected_cells-deleted_cells)|set(added_cells)))
+    # A quad that is already warped, such as after a morph, stays editable under the
+    # morph's conservative check; a planar quad must remain planar in other edits.
+    warped=set(affected_cells) if allow_warped_quads else {r for r in affected_cells if base._cells[r].family=='SHELL'
+        and 'unsupported_warped_quad' in _quality(base._cells[r],base._nodes.__getitem__).problems}
+    before=tuple(_quality(base._cells[r],base._nodes.__getitem__,allow_warped_quads=r in warped) for r in sorted(affected_cells))
+    after=tuple(_quality(cell_after(r),node,allow_warped_quads=r in warped) for r in sorted((affected_cells-deleted_cells)|set(added_cells)))
     if not normal_flip:
         for ref in affected_cells-deleted_cells:
             previous=base._cells[ref];current=cell_updates.get(ref) or previous
             if current.family in ('SH3N','SHELL'):
                 old=[base._nodes[r].xyz for r in previous.nodes[:3]];new=[node(r).xyz for r in current.nodes[:3]]
                 a=cross(sub(old[1],old[0]),sub(old[2],old[0]));b=cross(sub(new[1],new[0]),sub(new[2],new[0]))
+                if ref in warped and current.family=='SHELL':
+                    a=_quad_center_normal([base._nodes[r].xyz for r in previous.nodes])
+                    b=_quad_center_normal([node(r).xyz for r in current.nodes])
                 if norm(a)>0 and norm(b)>0 and dot(scale(a,1/norm(a)),scale(b,1/norm(b)))<=1e-12:
                     fail('implicit_normal_reversal','Use explicit shell-normal reversal; this edit reverses or passes through the previous normal.',(ref,))
         for parent_ref,child_refs in candidate.split_cells:
@@ -437,14 +481,14 @@ def _finish(candidate,affected_cells,*,normal_flip=False,contact_dependencies=()
     return replace(candidate,affected_resources=tuple(sorted(touched)),mesh_revision_resources=tuple(sorted(resources)),quality_before=before,quality_after=after,impacts=tuple(impacts))
 
 
-def move_nodes(snapshot,positions,*,length_unit):
+def move_nodes(snapshot,positions,*,length_unit,allow_warped_quads=False):
     if not isinstance(positions,Mapping): fail('invalid_positions','Exact node-to-position mapping required.')
     if length_unit!=snapshot.length_unit: fail('unit_mismatch','Convert coordinates explicitly before editing.')
     refs=_selection(snapshot,positions,snapshot._nodes,'node')
     updates=tuple(Node(r,point(positions[r])) for r in refs if positions[r]!=snapshot._nodes[r].xyz)
     if not updates: fail('no_change','Coordinates are unchanged.')
     changed={n.ref for n in updates};affected={c.ref for c in snapshot.cells if changed.intersection(c.nodes) or c.orientation_node in changed}
-    return _finish(MeshEditCandidate('move_nodes',snapshot,snapshot.digest,node_updates=updates),affected)
+    return _finish(MeshEditCandidate('move_nodes',snapshot,snapshot.digest,node_updates=updates),affected,allow_warped_quads=allow_warped_quads)
 
 
 def merge_nodes(snapshot,mapping,*,tolerance,length_unit,approvals=()):

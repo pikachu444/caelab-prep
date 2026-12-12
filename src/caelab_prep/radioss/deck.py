@@ -25,6 +25,19 @@ def number(value: str) -> float:
     return float(value.replace("D", "E").replace("d", "e"))
 
 
+def coordinate_text(value: float) -> str:
+    """Shortest text, from 12 digits, that keeps the value in a 20-column field."""
+    best = ""
+    for digits in range(12, 18):
+        text = format(value, f".{digits}g")
+        if len(text) > 20:
+            continue  # More digits can switch to a shorter, non-exponent spelling.
+        best = text
+        if float(text) == value:
+            break
+    return best
+
+
 _INCLUDE = re.compile(r"^\s*#include\b(.*)$", re.I)
 _FILE_DIRECTIVE = re.compile(r"^\s*#(?:include|enddata)\b", re.I)
 
@@ -478,13 +491,19 @@ class DeckResource:
                     or not isinstance(xyz, (list, tuple)) or len(xyz) != 3
                     or any(type(value) not in (int, float) or not math.isfinite(value) for value in xyz)):
                 raise PrepError("invalid_project", "Invalid sparse node identity or coordinates.")
-            fields = [format(value, ".12g").rjust(20) for value in xyz]
-            if any(len(field) != 20 for field in fields):
-                raise PrepError("invalid_project", "Coordinates exceed the native fixed-width field.")
             index = rows[identifier]
             line = self.lines[index]
+            body = line.rstrip("\r\n")
+            fields = []
+            for offset, value in zip((10, 30, 50), xyz):
+                field = body[offset:offset + 20]
+                # An axis that did not move keeps its native text.
+                fields.append(field if len(field) == 20 and field.strip() and number(field) == value
+                              else coordinate_text(value).rjust(20))
+            if any(len(field) != 20 for field in fields):
+                raise PrepError("invalid_project", "Coordinates exceed the native fixed-width field.")
             # Preserve ID bytes, trailing native fields, comments and line endings.
-            result[index] = line[:10] + "".join(fields) + line[70:]
+            result[index] = body[:10] + "".join(fields) + body[70:] + line[len(body):]
         return result
 
     def node_positions_state(self, positions):
