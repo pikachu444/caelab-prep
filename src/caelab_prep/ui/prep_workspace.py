@@ -536,7 +536,7 @@ class PrepWorkspace:
         if hasattr(self, "reference_adapter"):
             if getattr(self, "ui_language", "en") == "ko" and (self.presentation or "beidprep") == "beidprep":
                 width = max(800, self.width())
-                tree_width = max(240, round(width * 0.175))
+                tree_width = max(260, min(360, round(width * 0.19)))
                 prop_width = max(260, round(width * 0.185))
                 self.resizeDocks([self.model_dock, self.properties_dock], [tree_width, prop_width], Qt.Orientation.Horizontal)
                 return

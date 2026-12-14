@@ -7,7 +7,7 @@ import math
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QRect, QSignalBlocker, QSize, Qt, Signal
+from PySide6.QtCore import QPoint, QRect, QSignalBlocker, QSize, QTimer, Qt, Signal
 from PySide6.QtGui import QFontDatabase, QGuiApplication, QImage, QPainter
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -28,6 +28,103 @@ from .design import element_family_palette, tokens_for_theme
 
 
 _OFFSCREEN_FONTS_CHECKED = False
+
+
+def _load_vtk_namespace():
+    """Import only the VTK submodules required by MeshViewport (avoids `import vtk` startup cost)."""
+    from types import SimpleNamespace
+    import vtkmodules.vtkRenderingOpenGL2  # noqa: F401 - register OpenGL render window factory
+    import vtkmodules.vtkRenderingFreeType  # noqa: F401 - register caption font rendering
+    from vtkmodules.qt.QVTKRenderWindowInteractor import QVTKRenderWindowInteractor
+    from vtkmodules.vtkCommonCore import (
+        reference,
+        vtkIdList,
+        vtkIdTypeArray,
+        vtkOutputWindow,
+        vtkPoints,
+    )
+    from vtkmodules.vtkCommonDataModel import (
+        VTK_HEXAHEDRON,
+        VTK_LINE,
+        VTK_PYRAMID,
+        VTK_QUAD,
+        VTK_QUADRATIC_HEXAHEDRON,
+        VTK_QUADRATIC_QUAD,
+        VTK_QUADRATIC_TETRA,
+        VTK_QUADRATIC_TRIANGLE,
+        VTK_QUADRATIC_WEDGE,
+        VTK_TETRA,
+        VTK_TRIANGLE,
+        VTK_WEDGE,
+        vtkCellArray,
+        vtkMultiBlockDataSet,
+        vtkPolyData,
+        vtkUnstructuredGrid,
+    )
+    from vtkmodules.vtkFiltersCore import vtkExtractCells
+    from vtkmodules.vtkFiltersGeometry import vtkGeometryFilter
+    from vtkmodules.vtkFiltersSources import vtkSphereSource
+    from vtkmodules.vtkInteractionStyle import vtkInteractorStyleTrackballCamera
+    from vtkmodules.vtkInteractionWidgets import vtkOrientationMarkerWidget
+    from vtkmodules.vtkRenderingAnnotation import vtkAxesActor
+    from vtkmodules.vtkRenderingCore import (
+        vtkActor,
+        vtkCellPicker,
+        vtkCompositePolyDataMapper,
+        vtkDataSetMapper,
+        vtkGlyph3DMapper,
+        vtkMapper,
+        vtkPointPicker,
+        vtkRenderWindow,
+        vtkRenderer,
+        vtkWindowToImageFilter,
+    )
+
+    return SimpleNamespace(
+        VTK_HEXAHEDRON=VTK_HEXAHEDRON,
+        VTK_LINE=VTK_LINE,
+        VTK_PYRAMID=VTK_PYRAMID,
+        VTK_QUAD=VTK_QUAD,
+        VTK_QUADRATIC_HEXAHEDRON=VTK_QUADRATIC_HEXAHEDRON,
+        VTK_QUADRATIC_QUAD=VTK_QUADRATIC_QUAD,
+        VTK_QUADRATIC_TETRA=VTK_QUADRATIC_TETRA,
+        VTK_QUADRATIC_TRIANGLE=VTK_QUADRATIC_TRIANGLE,
+        VTK_QUADRATIC_WEDGE=VTK_QUADRATIC_WEDGE,
+        VTK_TETRA=VTK_TETRA,
+        VTK_TRIANGLE=VTK_TRIANGLE,
+        VTK_WEDGE=VTK_WEDGE,
+        QVTKRenderWindowInteractor=QVTKRenderWindowInteractor,
+        reference=reference,
+        vtkActor=vtkActor,
+        vtkAxesActor=vtkAxesActor,
+        vtkCellArray=vtkCellArray,
+        vtkCellPicker=vtkCellPicker,
+        vtkCompositePolyDataMapper=vtkCompositePolyDataMapper,
+        vtkDataSetMapper=vtkDataSetMapper,
+        vtkExtractCells=vtkExtractCells,
+        vtkGeometryFilter=vtkGeometryFilter,
+        vtkGlyph3DMapper=vtkGlyph3DMapper,
+        vtkIdList=vtkIdList,
+        vtkIdTypeArray=vtkIdTypeArray,
+        vtkInteractorStyleTrackballCamera=vtkInteractorStyleTrackballCamera,
+        vtkMapper=vtkMapper,
+        vtkMultiBlockDataSet=vtkMultiBlockDataSet,
+        vtkOrientationMarkerWidget=vtkOrientationMarkerWidget,
+        vtkOutputWindow=vtkOutputWindow,
+        vtkPointPicker=vtkPointPicker,
+        vtkPoints=vtkPoints,
+        vtkPolyData=vtkPolyData,
+        vtkRenderWindow=vtkRenderWindow,
+        vtkRenderer=vtkRenderer,
+        vtkSphereSource=vtkSphereSource,
+        vtkUnstructuredGrid=vtkUnstructuredGrid,
+        vtkWindowToImageFilter=vtkWindowToImageFilter,
+    )
+
+
+def _selection_highlight_rgb(theme_mode: str) -> tuple[float, float, float]:
+    """Return high-contrast selection highlight RGB per theme (distinct from warm Part 3 tan)."""
+    return (0.05, 0.92, 1.00) if str(theme_mode).strip().lower() == "dark" else (0.86, 0.06, 0.44)
 
 
 def ensure_windows_offscreen_fonts() -> None:
@@ -206,11 +303,10 @@ class MeshViewport(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        import vtk
-        from vtkmodules.qt.QVTKRenderWindowInteractor import QVTKRenderWindowInteractor
-
-        self.vtk = vtk
+        self._vtk_ns = None
+        self._vtk_ready = False
         self._initialized = False
+        self._pending_show_init = False
         self._node_ids = []
         self._cells = []
         self._document_id = None
@@ -240,24 +336,50 @@ class MeshViewport(QWidget):
         self._visibility_applied = False
         self._visible_cell_count = 0
         self._visible_node_counts = None
-        self._visible_grid = vtk.vtkMultiBlockDataSet()
         self._render_failed = False
         self._pick_mode = "element"
         self._theme_mode = "light"
         self._color_mode = "part"
+        self._edges_visible = True
         self._slice_axis: str | None = None
         self._slice_fraction: float = 0.5
         self._slice_flip: bool = False
         self._slice_mask = None
-        self._grid = vtk.vtkUnstructuredGrid()
-        self._renderer = vtk.vtkRenderer()
-        self._renderer.SetBackground(0.84, 0.87, 0.90)
-        self._renderer.SetBackground2(0.97, 0.98, 0.985)
-        self._renderer.GradientBackgroundOn()
-        self._renderer.GetActiveCamera().ParallelProjectionOn()
         self._offscreen_qpa = os.name == "nt" and QGuiApplication.platformName() == "offscreen"
+
+        self._visible_grid_impl = None
+        self._grid_impl = None
+        self._renderer_impl = None
+        self._widget_impl = None
+        self._axes_impl = None
+        self._orientation_impl = None
+        self._mapper_impl = None
+        self._actor_impl = None
+        self._highlight_impl = None
+        self._output_window = None
+        self._error_observer = None
+
+        self._hint = QLabel("No model", self)
+        self._hint.setObjectName("viewportHint")
+        self._hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._layout = QStackedLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setStackingMode(QStackedLayout.StackingMode.StackAll)
+        self._layout.addWidget(self._hint)
+
+    def _ensure_vtk(self):
+        if self._vtk_ready:
+            return
+        vtk = _load_vtk_namespace()
+        self._vtk_ns = vtk
+        self._vtk_ready = True
+        self._visible_grid_impl = vtk.vtkMultiBlockDataSet()
+        self._grid_impl = vtk.vtkUnstructuredGrid()
+        self._renderer_impl = vtk.vtkRenderer()
+        self._renderer_impl.GetActiveCamera().ParallelProjectionOn()
         if self._offscreen_qpa:
-            class _OffscreenSafeInteractor(QVTKRenderWindowInteractor):
+            class _OffscreenSafeInteractor(vtk.QVTKRenderWindowInteractor):
                 def paintEngine(self_w):
                     return QWidget.paintEngine(self_w)
 
@@ -274,7 +396,7 @@ class MeshViewport(QWidget):
                     h = max(1, self_w.height())
                     self_w._RenderWindow.SetSize(w, h)
                     self_w._RenderWindow.Render()
-                    w2i = vtk.vtkWindowToImageFilter()
+                    w2i = self._vtk_ns.vtkWindowToImageFilter()
                     w2i.SetInput(self_w._RenderWindow)
                     w2i.SetInputBufferTypeToRGBA()
                     w2i.ReadFrontBufferOff()
@@ -291,63 +413,171 @@ class MeshViewport(QWidget):
                         painter.drawImage(self_w.rect(), qimg)
                         painter.end()
 
-            self._widget = _OffscreenSafeInteractor(self)
+            self._widget_impl = _OffscreenSafeInteractor(self)
             offscreen_rw = vtk.vtkRenderWindow()
             offscreen_rw.SetOffScreenRendering(1)
             offscreen_rw.SetSize(640, 480)
-            self._widget._RenderWindow = offscreen_rw
-            self._widget._Iren.SetRenderWindow(offscreen_rw)
-            self._widget.setAttribute(Qt.WidgetAttribute.WA_PaintOnScreen, False)
-            self._widget.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, False)
+            self._widget_impl._RenderWindow = offscreen_rw
+            self._widget_impl._Iren.SetRenderWindow(offscreen_rw)
+            self._widget_impl.setAttribute(Qt.WidgetAttribute.WA_PaintOnScreen, False)
+            self._widget_impl.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, False)
         else:
-            self._widget = QVTKRenderWindowInteractor(self)
-        self._widget.GetRenderWindow().AddRenderer(self._renderer)
-        self._widget.SetInteractorStyle(vtk.vtkInteractorStyleTrackballCamera())
-        self._axes = vtk.vtkAxesActor()
-        self._axes.SetShaftTypeToCylinder()
-        self._axes.SetCylinderRadius(0.025)
-        self._axes.SetConeRadius(0.12)
-        for caption in (self._axes.GetXAxisCaptionActor2D(), self._axes.GetYAxisCaptionActor2D(), self._axes.GetZAxisCaptionActor2D()):
-            caption.GetCaptionTextProperty().SetColor(0.16, 0.20, 0.24)
+            self._widget_impl = vtk.QVTKRenderWindowInteractor(self)
+        self._widget_impl.GetRenderWindow().AddRenderer(self._renderer_impl)
+        self._widget_impl.SetInteractorStyle(vtk.vtkInteractorStyleTrackballCamera())
+        self._axes_impl = vtk.vtkAxesActor()
+        self._axes_impl.SetShaftTypeToCylinder()
+        self._axes_impl.SetCylinderRadius(0.025)
+        self._axes_impl.SetConeRadius(0.12)
+        for caption in (
+            self._axes_impl.GetXAxisCaptionActor2D(),
+            self._axes_impl.GetYAxisCaptionActor2D(),
+            self._axes_impl.GetZAxisCaptionActor2D(),
+        ):
             caption.GetCaptionTextProperty().ShadowOff()
             caption.GetCaptionTextProperty().ItalicOff()
-        self._orientation = vtk.vtkOrientationMarkerWidget()
-        self._orientation.SetOrientationMarker(self._axes)
-        self._orientation.SetInteractor(self._widget)
-        self._orientation.SetViewport(0.0, 0.0, 0.15, 0.19)
-        self._widget.AddObserver("LeftButtonPressEvent", self._on_pick, 1.0)
+        self._orientation_impl = vtk.vtkOrientationMarkerWidget()
+        self._orientation_impl.SetOrientationMarker(self._axes_impl)
+        self._orientation_impl.SetInteractor(self._widget_impl)
+        self._orientation_impl.SetViewport(0.0, 0.0, 0.15, 0.19)
+        self._widget_impl.AddObserver("LeftButtonPressEvent", self._on_pick, 1.0)
         if hasattr(vtk.vtkMapper, "SetResolveCoincidentTopologyToPolygonOffset"):
             vtk.vtkMapper.SetResolveCoincidentTopologyToPolygonOffset()
-        self._mapper = vtk.vtkCompositePolyDataMapper()
-        self._mapper.SetInputDataObject(self._visible_grid)
-        if hasattr(self._mapper, "SetResolveCoincidentTopologyToPolygonOffset"):
-            self._mapper.SetResolveCoincidentTopologyToPolygonOffset()
-        if hasattr(self._mapper, "SetRelativeCoincidentTopologyPolygonOffsetParameters"):
-            self._mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(1, 1)
-        self._actor = vtk.vtkActor()
-        self._actor.SetMapper(self._mapper)
-        self._actor.GetProperty().EdgeVisibilityOn()
-        self._actor.GetProperty().SetEdgeColor(0.24, 0.32, 0.4)
-        self._actor.GetProperty().SetLineWidth(1.0)
-        self._renderer.AddActor(self._actor)
-        self._highlight = vtk.vtkActor()
-        self._highlight.GetProperty().SetColor(0.95, 0.52, 0.12)
-        self._highlight.GetProperty().SetRepresentationToWireframe()
-        self._highlight.GetProperty().SetLineWidth(1.5)
-        self._highlight.SetVisibility(False)
-        self._renderer.AddActor(self._highlight)
+        self._mapper_impl = vtk.vtkCompositePolyDataMapper()
+        self._mapper_impl.SetInputDataObject(self._visible_grid_impl)
+        if hasattr(self._mapper_impl, "SetResolveCoincidentTopologyToPolygonOffset"):
+            self._mapper_impl.SetResolveCoincidentTopologyToPolygonOffset()
+        if hasattr(self._mapper_impl, "SetRelativeCoincidentTopologyPolygonOffsetParameters"):
+            self._mapper_impl.SetRelativeCoincidentTopologyPolygonOffsetParameters(1, 1)
+        self._actor_impl = vtk.vtkActor()
+        self._actor_impl.SetMapper(self._mapper_impl)
+        self._actor_impl.GetProperty().SetEdgeVisibility(self._edges_visible)
+        self._actor_impl.GetProperty().SetLineWidth(1.0)
+        self._renderer_impl.AddActor(self._actor_impl)
+        self._highlight_impl = vtk.vtkActor()
+        self._highlight_impl.GetProperty().SetColor(*_selection_highlight_rgb(self._theme_mode))
+        self._highlight_impl.GetProperty().SetRepresentationToWireframe()
+        self._highlight_impl.GetProperty().SetLineWidth(2.5)
+        self._highlight_impl.SetVisibility(False)
+        self._renderer_impl.AddActor(self._highlight_impl)
+        self._apply_theme_to_vtk()
 
-        self._hint = QLabel("No model", self)
-        self._hint.setObjectName("viewportHint")
-        self._hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        layout = QStackedLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setStackingMode(QStackedLayout.StackingMode.StackAll)
-        layout.addWidget(self._widget)
-        layout.addWidget(self._hint)
+        self._layout.insertWidget(0, self._widget_impl)
         self._output_window = vtk.vtkOutputWindow.GetInstance()
         self._error_observer = self._output_window.AddObserver("ErrorEvent", self._graphics_error)
+
+    @property
+    def vtk(self):
+        self._ensure_vtk()
+        return self._vtk_ns
+
+    @vtk.setter
+    def vtk(self, value):
+        self._vtk_ns = value
+
+    @property
+    def _visible_grid(self):
+        self._ensure_vtk()
+        return self._visible_grid_impl
+
+    @_visible_grid.setter
+    def _visible_grid(self, value):
+        self._visible_grid_impl = value
+
+    @property
+    def _grid(self):
+        self._ensure_vtk()
+        return self._grid_impl
+
+    @_grid.setter
+    def _grid(self, value):
+        self._grid_impl = value
+
+    @property
+    def _renderer(self):
+        self._ensure_vtk()
+        return self._renderer_impl
+
+    @_renderer.setter
+    def _renderer(self, value):
+        self._renderer_impl = value
+
+    @property
+    def _widget(self):
+        self._ensure_vtk()
+        return self._widget_impl
+
+    @_widget.setter
+    def _widget(self, value):
+        self._widget_impl = value
+
+    @property
+    def _axes(self):
+        self._ensure_vtk()
+        return self._axes_impl
+
+    @property
+    def _orientation(self):
+        self._ensure_vtk()
+        return self._orientation_impl
+
+    @property
+    def _mapper(self):
+        self._ensure_vtk()
+        return self._mapper_impl
+
+    @property
+    def _actor(self):
+        self._ensure_vtk()
+        return self._actor_impl
+
+    @property
+    def _highlight(self):
+        self._ensure_vtk()
+        return self._highlight_impl
+
+    def _apply_theme_to_vtk(self):
+        if not self._vtk_ready:
+            return
+        dark = self._theme_mode == "dark"
+        if dark:
+            self._renderer_impl.SetBackground(0.09, 0.12, 0.16)
+            self._renderer_impl.SetBackground2(0.16, 0.21, 0.27)
+            caption_color = (0.86, 0.90, 0.95)
+            edge_color = (0.76, 0.84, 0.93)
+        else:
+            self._renderer_impl.SetBackground(0.84, 0.87, 0.90)
+            self._renderer_impl.SetBackground2(0.97, 0.98, 0.985)
+            caption_color = (0.16, 0.20, 0.24)
+            edge_color = (0.24, 0.32, 0.4)
+        self._renderer_impl.GradientBackgroundOn()
+        for caption in (
+            self._axes_impl.GetXAxisCaptionActor2D(),
+            self._axes_impl.GetYAxisCaptionActor2D(),
+            self._axes_impl.GetZAxisCaptionActor2D(),
+        ):
+            caption.GetCaptionTextProperty().SetColor(*caption_color)
+        self._actor_impl.GetProperty().SetEdgeColor(*edge_color)
+        hl_rgb = _selection_highlight_rgb(self._theme_mode)
+        hl_prop = self._highlight_impl.GetProperty()
+        hl_prop.SetColor(*hl_rgb)
+        hl_prop.SetEdgeColor(*hl_rgb)
+
+    def _complete_show_init(self):
+        self._pending_show_init = False
+        if not self._vtk_ready or self._initialized or not self.isVisible():
+            return
+        if self._offscreen_qpa:
+            w = max(1, self._widget_impl.width())
+            h = max(1, self._widget_impl.height())
+            self._widget_impl.GetRenderWindow().SetSize(w, h)
+            self._initialized = True
+        else:
+            self._widget_impl.Initialize()
+            self._orientation_impl.SetEnabled(1)
+            self._orientation_impl.InteractiveOff()
+            self._initialized = True
+        self.render()
 
     def _graphics_error(self, caller, event):
         if self._render_failed:
@@ -364,17 +594,9 @@ class MeshViewport(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        if not self._initialized:
-            if self._offscreen_qpa:
-                w = max(1, self._widget.width())
-                h = max(1, self._widget.height())
-                self._widget.GetRenderWindow().SetSize(w, h)
-                self._initialized = True
-            else:
-                self._widget.Initialize()
-                self._orientation.SetEnabled(1)
-                self._orientation.InteractiveOff()
-                self._initialized = True
+        if self._vtk_ready and not self._initialized and not self._pending_show_init:
+            self._pending_show_init = True
+            QTimer.singleShot(0, self._complete_show_init)
 
     def _compute_active_colors(self):
         import numpy as np
@@ -500,10 +722,6 @@ class MeshViewport(QWidget):
         NumPy buffers below own the VTK zero-copy numeric arrays. Part surfaces
         are built once, so hiding a part changes only its composite block.
         """
-        import numpy as np
-        from vtkmodules.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray, vtk_to_numpy
-
-        vtk = self.vtk
         identity = (projection.get("document_id"), projection.get("document_epoch"))
         previous = (self._projection_stamp.get("document_id"), self._projection_stamp.get("document_epoch"))
         stamp = (*identity, projection.get("projection_revision"))
@@ -516,18 +734,60 @@ class MeshViewport(QWidget):
                 self._selection = {**self._selection, **self._projection_stamp}
                 self.set_selection(self._selection)
             return
+
+        node_ids = projection.get("node_ids", ())
+        cells = projection.get("cells", ())
+        coordinates = projection.get("points", ())
+        if len(coordinates) != len(node_ids):
+            raise ValueError("Mesh projection has inconsistent node IDs and coordinates")
+        if not self._vtk_ready and not coordinates and not cells:
+            self._selection_visual_key = None
+            if identity != previous:
+                self._hidden_parts.clear()
+                self._selection = {}
+            self._node_ids = node_ids
+            self._node_resources = projection.get("node_resources", {})
+            self._cells = cells
+            self._node_index = {}
+            self._element_index = {}
+            self._cell_families = ()
+            self._present_families = ()
+            self._family_counts = {}
+            self._cell_parts = ()
+            self._part_cells = {}
+            self._part_nodes = {}
+            self._active_part_data = {}
+            self._active_part_cells = {}
+            self._active_part_nodes = {}
+            self._poly_color_buffers = {}
+            self._part_data = {}
+            self._part_slots = {}
+            self._part_colors = {}
+            self._buffers = {}
+            self._applied_hidden = set()
+            self._visibility_applied = False
+            self._visible_cell_count = 0
+            self._visible_node_counts = None
+            self._geometry_stamp = stamp
+            if not self._render_failed:
+                self._hint.setText("No model")
+                self._hint.show()
+            self.inspectionStateChanged.emit()
+            return
+
+        import numpy as np
+        from vtkmodules.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray, vtk_to_numpy
+
+        vtk = self.vtk
         self._selection_visual_key = None
         self._highlight.SetVisibility(False)
         self._highlight.SetMapper(None)
         if identity != previous:
             self._hidden_parts.clear()
             self._selection = {}
-        self._node_ids = projection.get("node_ids", ())
+        self._node_ids = node_ids
         self._node_resources = projection.get("node_resources", {})
-        self._cells = projection.get("cells", ())
-        coordinates = projection.get("points", ())
-        if len(coordinates) != len(self._node_ids):
-            raise ValueError("Mesh projection has inconsistent node IDs and coordinates")
+        self._cells = cells
         self._node_index = {node_id: i for i, node_id in enumerate(self._node_ids)}
         types = {
             key: (getattr(vtk, vtk_attr), arity, family)
@@ -649,6 +909,8 @@ class MeshViewport(QWidget):
         self._visibility_applied = False
         self._geometry_stamp = stamp
         self._apply_visibility(force=True)
+        if self.isVisible() and not self._initialized:
+            self._complete_show_init()
         if omitted:
             self.diagnostic.emit(f"The 3D view omitted {omitted} unsupported or unresolved elements. The deck is preserved.")
         if reset_camera and self._visible_cell_count:
@@ -693,7 +955,8 @@ class MeshViewport(QWidget):
         if norm == self._color_mode:
             return
         self._color_mode = norm
-        self._refresh_cell_colors()
+        if self._vtk_ready and self._buffers:
+            self._refresh_cell_colors()
         self.inspectionStateChanged.emit()
         self.render()
 
@@ -729,8 +992,9 @@ class MeshViewport(QWidget):
         self._slice_axis = norm_axis
         self._slice_fraction = norm_fraction
         self._slice_flip = norm_flip
-        self._rebuild_slice_pipeline()
-        self._apply_visibility(force=True)
+        if self._vtk_ready and self._buffers:
+            self._rebuild_slice_pipeline()
+            self._apply_visibility(force=True)
         self.inspectionStateChanged.emit()
         self.render()
 
@@ -760,6 +1024,15 @@ class MeshViewport(QWidget):
         self._apply_visibility()
 
     def _apply_visibility(self, *, force: bool = False):
+        if not self._vtk_ready:
+            self._applied_hidden = set(self._hidden_parts)
+            self._visibility_applied = True
+            self._visible_cell_count = 0
+            self._selection_visual_key = None
+            if not self._render_failed:
+                self._hint.setVisible(True)
+                self._hint.setText("No displayable elements" if self._node_ids else "No model")
+            return
         import numpy as np
 
         if force:
@@ -823,6 +1096,16 @@ class MeshViewport(QWidget):
         return tuple(bounds)
 
     def _selection_cell_indices(self, selection):
+        if not self._vtk_ready:
+            if any(selection.get(key) != self._projection_stamp.get(key) for key in
+                   ("document_id", "document_epoch", "projection_revision")):
+                self._selection = {}
+                self._selection_visual_key = None
+            else:
+                self._selection = dict(selection)
+                self._projection_stamp["revision"] = selection.get("revision")
+                self._projection_stamp["resource_revisions"] = dict(selection.get("resource_revisions", {}))
+            return
         if any(selection.get(key) != self._projection_stamp.get(key) for key in
                ("document_id", "document_epoch", "projection_revision")):
             return []
@@ -839,6 +1122,16 @@ class MeshViewport(QWidget):
         return sorted(matches)
 
     def _selection_node_indices(self, selection):
+        if not self._vtk_ready:
+            if any(selection.get(key) != self._projection_stamp.get(key) for key in
+                   ("document_id", "document_epoch", "projection_revision")):
+                self._selection = {}
+                self._selection_visual_key = None
+            else:
+                self._selection = dict(selection)
+                self._projection_stamp["revision"] = selection.get("revision")
+                self._projection_stamp["resource_revisions"] = dict(selection.get("resource_revisions", {}))
+            return
         if any(selection.get(key) != self._projection_stamp.get(key) for key in
                ("document_id", "document_epoch", "projection_revision")):
             return []
@@ -857,6 +1150,16 @@ class MeshViewport(QWidget):
     def fit_selection(self, selection=None):
         """Fit the visible portion of an approved selection, without revealing it."""
         selection = self._selection if selection is None else selection
+        if not self._vtk_ready:
+            if any(selection.get(key) != self._projection_stamp.get(key) for key in
+                   ("document_id", "document_epoch", "projection_revision")):
+                self._selection = {}
+                self._selection_visual_key = None
+            else:
+                self._selection = dict(selection)
+                self._projection_stamp["revision"] = selection.get("revision")
+                self._projection_stamp["resource_revisions"] = dict(selection.get("resource_revisions", {}))
+            return
         if any(selection.get(key) != self._projection_stamp.get(key) for key in
                ("document_id", "document_epoch", "projection_revision")):
             return False
@@ -883,37 +1186,23 @@ class MeshViewport(QWidget):
     def set_theme_mode(self, mode: str):
         dark = str(mode).strip().lower() == "dark"
         self._theme_mode = "dark" if dark else "light"
-        if dark:
-            self._renderer.SetBackground(0.09, 0.12, 0.16)
-            self._renderer.SetBackground2(0.16, 0.21, 0.27)
-            caption_color = (0.86, 0.90, 0.95)
-            edge_color = (0.76, 0.84, 0.93)
-        else:
-            self._renderer.SetBackground(0.84, 0.87, 0.90)
-            self._renderer.SetBackground2(0.97, 0.98, 0.985)
-            caption_color = (0.16, 0.20, 0.24)
-            edge_color = (0.24, 0.32, 0.4)
-        self._renderer.GradientBackgroundOn()
-        for caption in (
-            self._axes.GetXAxisCaptionActor2D(),
-            self._axes.GetYAxisCaptionActor2D(),
-            self._axes.GetZAxisCaptionActor2D(),
-        ):
-            caption.GetCaptionTextProperty().SetColor(*caption_color)
-        self._actor.GetProperty().SetEdgeColor(*edge_color)
+        if self._vtk_ready:
+            self._apply_theme_to_vtk()
         if self._render_failed:
             self._hint.setStyleSheet(
                 "color: #f47067; background: #3a1e20; padding: 18px;"
                 if dark
                 else "color: #8c3030; background: #fff6f4; padding: 18px;"
             )
-        if self._color_mode == "element_family" and self._buffers:
+        if self._vtk_ready and self._color_mode == "element_family" and self._buffers:
             self._refresh_cell_colors()
         self.inspectionStateChanged.emit()
         self.render()
 
     def set_edges_visible(self, visible: bool):
-        self._actor.GetProperty().SetEdgeVisibility(bool(visible))
+        self._edges_visible = bool(visible)
+        if self._vtk_ready:
+            self._actor_impl.GetProperty().SetEdgeVisibility(self._edges_visible)
         self.render()
 
     def fit_view(self):
@@ -998,6 +1287,16 @@ class MeshViewport(QWidget):
         A scalar document revision changes pick tokens, not the displayed mesh.
         Preserve the highlight pipeline and avoid a full render in that case.
         """
+        if not self._vtk_ready:
+            if any(selection.get(key) != self._projection_stamp.get(key) for key in
+                   ("document_id", "document_epoch", "projection_revision")):
+                self._selection = {}
+                self._selection_visual_key = None
+            else:
+                self._selection = dict(selection)
+                self._projection_stamp["revision"] = selection.get("revision")
+                self._projection_stamp["resource_revisions"] = dict(selection.get("resource_revisions", {}))
+            return
         if any(selection.get(key) != self._projection_stamp.get(key) for key in
                ("document_id", "document_epoch", "projection_revision")):
             self._selection = {}
@@ -1045,7 +1344,7 @@ class MeshViewport(QWidget):
             mapper.ScalingOff()
             prop = self._highlight.GetProperty()
             prop.SetRepresentationToSurface()
-            prop.SetColor(0.95, 0.52, 0.12)
+            prop.SetColor(*_selection_highlight_rgb(self._theme_mode))
             prop.SetOpacity(1.0)
             prop.EdgeVisibilityOff()
             self._highlight.SetMapper(mapper)
@@ -1097,27 +1396,29 @@ class MeshViewport(QWidget):
             mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-2, -2)
         prop = self._highlight.GetProperty()
         prop.SetRepresentationToSurface()
-        prop.SetColor(0.95, 0.52, 0.12)
-        prop.SetOpacity(0.35)
+        hl_rgb = _selection_highlight_rgb(self._theme_mode)
+        prop.SetColor(*hl_rgb)
+        prop.SetOpacity(0.48)
         prop.EdgeVisibilityOn()
-        prop.SetEdgeColor(0.95, 0.52, 0.12)
-        prop.SetLineWidth(1.5)
+        prop.SetEdgeColor(*hl_rgb)
+        prop.SetLineWidth(2.5)
         self._highlight.SetMapper(mapper)
         self._highlight.SetVisibility(True)
         self.render()
 
     def render(self):
-        if self._initialized:
-            self._widget.GetRenderWindow().Render()
+        if self._vtk_ready and self._initialized and self._widget_impl is not None:
+            self._widget_impl.GetRenderWindow().Render()
 
     def shutdown(self):
-        if self._error_observer is not None:
+        self._pending_show_init = False
+        if self._error_observer is not None and self._output_window is not None:
             self._output_window.RemoveObserver(self._error_observer)
             self._error_observer = None
-        if self._initialized:
-            if not self._offscreen_qpa:
-                self._orientation.SetEnabled(0)
-            self._widget.GetRenderWindow().Finalize()
+        if self._initialized and self._widget_impl is not None:
+            if not self._offscreen_qpa and self._orientation_impl is not None:
+                self._orientation_impl.SetEnabled(0)
+            self._widget_impl.GetRenderWindow().Finalize()
             self._initialized = False
 
 

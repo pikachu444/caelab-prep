@@ -111,7 +111,7 @@ class MainWindow(PrepController, PrepWorkspace, QMainWindow):
     operationFinished = Signal(str, bool)
     selectionChanged = Signal(dict)
     _sessionEvent = Signal(object)
-    LAYOUT_VERSION = 4
+    LAYOUT_VERSION = 5
 
     def __init__(self, session=None, *, enable_viewport: bool = True, presentation=None,
                  settings=None, theme_mode: str | None = None, ui_language: str | None = None):
