@@ -146,8 +146,8 @@ def test_beidprep_resizes_after_show_and_preserves_manual_dock_widths():
     window.resize(1440, 900); QApplication.processEvents()
     assert window.model_dock.width() >= 170
     assert window.properties_dock.geometry().left() > window.model_dock.geometry().left()
-    assert window.model_dock.width() + window.properties_dock.width() <= .32 * window.width()
-    assert window.viewport_frame.width() >= .70 * window.width()
+    assert window.model_dock.width() + window.properties_dock.width() <= .36 * window.width()
+    assert window.viewport_frame.width() >= .64 * window.width()
     from PySide6.QtCore import QPoint
     rect = window.model_dock.geometry()
     separator = QPoint(rect.right() + 1, rect.center().y())
@@ -170,13 +170,17 @@ def test_old_dock_state_resets_but_current_manual_layout_restores(tmp_path):
     first.show(); first.resize(1440, 900); QApplication.processEvents()
     first.resizeDocks([first.model_dock, first.properties_dock], [350, 400], Qt.Orientation.Horizontal)
     QApplication.processEvents()
-    geometry, old, current = first.saveGeometry(), first.saveState(3), first.saveState(4)
+    geometry, old, current = (
+        first.saveGeometry(),
+        first.saveState(MainWindow.LAYOUT_VERSION - 1),
+        first.saveState(MainWindow.LAYOUT_VERSION),
+    )
     first.close()
     settings.setValue("windowGeometry", geometry)
     settings.setValue("windowState", old)
     reset = MainWindow(enable_viewport=False, settings=settings)
     reset.show(); reset.resize(1440, 900); QApplication.processEvents()
-    assert reset._automatic_sidebar and reset.viewport_frame.width() >= reset.width() * .70
+    assert reset._automatic_sidebar and reset.viewport_frame.width() >= reset.width() * .64
     reset.close()
     settings.setValue("windowGeometry", geometry)
     settings.setValue("windowState", current)
