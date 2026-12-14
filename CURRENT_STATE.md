@@ -2,6 +2,10 @@
 
 실행 순서는 [단계 계획 앞부분](docs/execution-stages.md#execution-order)을 따릅니다. 첫 코드는 D03 표시 갱신이며 D23/D38의 기존 과업 확인, D24/D25 성능·편집 확대, D26–D31 메시·8제품 후속, D19 재료 적용, D33/D34/D36 실제 환경·전체 인수까지 이어갑니다. 이 문서의 N01–N26 상태와 7/16/3 분류는 유지합니다.
 
+## Stage 5 (`[CONS-05]` #103) Phase 1 공유 코어 감사 — 2026-12-15
+
+- [Stage 5 공유 코어 분류표](docs/stage5-shared-core-audit.md) · [이슈 #103](https://github.com/pikachu444/caelab-prep/issues/103): `caelab-prep`(`4baf9e9`) vs `REA-BeidPrep`(`7ec4390`) 공용 `src/` 110개 중 실제 분기 49개를 전수 감사했습니다(`61`개 개행 정규화 동일, `MESHER_OWNED_STAGE3` 14개, `KEEP_PREP_AHEAD` 16개, `CHERRY_PICK_CLEAN` 9개, `SKIP_REA_ONLY_HOOKS` 10개). Batch 1(`storage`/비동기 읽기 검토) · Batch 2(RAD 파서 성능·검증) 선별 이관은 후속 구현 PR에서 진행합니다.
+
 ## Wave 3B — 초기 기동(`PR-06`)·트리/하이라이트(`PR-05`)·Courant Δt 경고(`PR-07`) — 2026-12-14
 
 - **`PR-06` (#93 — VTK 지연 초기화 및 선택적 `vtkmodules.*` 로딩)**:
