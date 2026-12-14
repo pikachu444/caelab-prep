@@ -196,8 +196,8 @@ def test_wide_initial_sidebar_is_capped_and_later_resize_keeps_user_width(qt_wid
     window.resize(2560, 1369)
     window.show()
     qt_widgets.processEvents()
-    assert 200 <= window.model_dock.width() <= 220
-    assert 610 <= window.model_dock.width() + window.properties_dock.width() <= 630
+    assert 330 <= window.model_dock.width() <= 350
+    assert 740 <= window.model_dock.width() + window.properties_dock.width() <= 760
     window.resizeDocks([window.model_dock], [260], Qt.Orientation.Horizontal)
     qt_widgets.processEvents()
     window.resize(2400, 1300)

@@ -149,7 +149,7 @@ class ModelTree(QTreeView):
         self._model.setHorizontalHeaderLabels(["Name", "Type", "ID", "Visible", "Color"])
         self.setModel(self._model)
         self.header().setStretchLastSection(False)
-        for column, width in enumerate((180, 60, 95, 40, 40)):
+        for column, width in enumerate((220, 56, 68, 40, 40)):
             self.header().setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
             self.setColumnWidth(column, width)
         self.setColumnHidden(3, True)
@@ -177,9 +177,11 @@ class ModelTree(QTreeView):
             return
         width = self._name_width
         if width is None:
-            width = self.viewport().width() - sum(self.columnWidth(column)
+            available = self.viewport().width() - sum(self.columnWidth(column)
                 for column in range(1, self._model.columnCount()) if not self.isColumnHidden(column))
-        width = max(100, width)
+            width = max(140, available)
+        else:
+            width = max(100, width)
         if self.columnWidth(0) == width:
             return
         self._sizing_columns = True
@@ -219,11 +221,16 @@ class ModelTree(QTreeView):
                     groups[group] = cells[0]
                 ref = field(node, "ref")
                 native = field(ref, "native_scope") or ""
-                cells = [QStandardItem(icon(field(node, "icon", "card")), str(field(node, "label", ""))),
+                label = str(field(node, "label", ""))
+                raw_tip = str(field(node, "tooltip", "") or "")
+                base_tip = raw_tip if (not raw_tip or label in raw_tip) else f"{label}\n{raw_tip}"
+                descriptive_tip = base_tip or (f"{label} ({native})" if native and native not in label else label)
+                cells = [QStandardItem(icon(field(node, "icon", "card")), label),
                          QStandardItem(str(field(ref, "kind", ""))), QStandardItem(str(native)),
                          QStandardItem(), QStandardItem()]
                 cells[0].setData(ref, Qt.ItemDataRole.UserRole)
-                cells[0].setToolTip(str(field(node, "tooltip", "") or field(node, "label", "")))
+                cells[0].setToolTip(descriptive_tip)
+                cells[1].setToolTip(descriptive_tip)
                 cells[2].setToolTip(str(native))
                 for cell in cells:
                     cell.setEditable(False)

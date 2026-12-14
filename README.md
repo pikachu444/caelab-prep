@@ -4,6 +4,15 @@
 
 여러 CAE 프로그램에서 재사용할 **공용 개발 자산과 기반**을 개발합니다. 문서·명령·선택·Undo·저장, 단위 입력과 공학 위젯, 디자인 자산·앱 셸·실행형 갤러리를 함께 관리합니다.
 
+## 저장소 역할과 소유 범위 (2026-12-14 통합 방향)
+
+| 저장소 | 정식 소유 범위 (목표 구조) | 현재 단계 / 상태 |
+|---|---|---|
+| [caelab-mesher](https://github.com/pikachu444/caelab-mesher) | Qt·Radioss 비의존 독립 CAD 메셔 백엔드 (`STEP`/`BREP` → `MSH`, 보고서 JSON, INP 등) | **Stage 2 진행 중** (`CLEAN` 메셔 분리 PR #2 드래프트) |
+| **caelab-prep** (이 저장소) | **단일 정식 공용 CAE 코어**, OpenRadioss/OpenCourant 데스크톱 전처리 앱, 8개 프로그램 방식 GUI, **메시 채택·솔버 게이트·Undo 계층** | **현재 구현 기준** (자체 `mesher_v3` 보유, Stage 3~6에서 `caelab-mesher` 소비 및 기능 이관 예정) |
+| [caelab-workbench](https://github.com/pikachu444/caelab-workbench) | 프로젝트·솔버 실행·결과 허브, 전문가 자문, MDO 스튜디오, Windows 통합 배포 묶음 | **Stage 7 예정** (Prep/메셔 통합 배포 허브) |
+| [REA-BeidPrep](https://github.com/pikachu444/REA-BeidPrep) | 원제품 동등성 비교·평가 기준 저장소 (`docs/reconstruction`, `scripts/evaluation`, 벤치마크 근거) | **Stage 1 출처 감사 완료** (Stage 3~6 이후 비교 기준 저장소로 전환) |
+
 첫 적용 앱은 **OpenRadioss / OpenCourant용 독립 데스크톱 전처리기**입니다. RAD를 열어 모델과 조건을 편집하고 `.caeprep` 작업문서를 저장하거나 Starter/Engine 입력을 내보냅니다. CAD 원본은 FreeCAD 같은 CAD 도구가 소유하며, Workbench에서 시작한 솔버 실행과 결과 관리는 [CAELab Workbench](https://github.com/pikachu444/caelab-workbench)가 담당합니다.
 
 ![실제 Windows Prep 창에서 연 beam·shell·tet 입력](docs/native-windows/2026-11-02-node-move/beam_shell_tet/windows-observed.png)
@@ -20,7 +29,7 @@
 
 Python 백엔드와 `MeshCandidateDialog`(`CAELab 메시 V3`)에서 STEP/BREP의 곡률 적응 tet, 준비된 곡선 블록의 Hex8/Hex20, 회전형 단차 하우징의 자동 분할 및 V3 Zone Hex/Wedge/Tet 메셔를 사용할 수 있습니다. V3.0은 `Pyramid5`·옥트리 없는 컨포멀/타이드(`TieSurface` `/INTER/TYPE2`·`*TIE`) 생성, 솔버 적합성 게이트 및 `PrepSession` 혼합 요소 채택(`BRICK`/`TETRA4`/`TETRA10`/`SHELL`/`SH3N`)을 지원합니다(CalculiX 전용 `Wedge6` 후보는 3D 미리보기 및 내보내기만 허용). 지원 CAD 조건과 실제 솔버의 요소별 판정은 [메셔 API 사용법](docs/usage.md#cad-mesher-backend)에 있습니다.
 
-별도의 V3 Python API에서 STEP 메시와 솔버 입력을 생성할 수 있습니다. Case 2·3·6·7·8A·8B 검증 결과, 블라인드 CAD 34종 무충돌 게이트, `V3.1+` 확장 로드맵(`REA-BeidPrep` 선별 이식 포함)을 문서화했습니다. [V3 측정 결과](docs/mesher-v3-architecture-and-benchmarks.md#v30-stop-line-and-v31-roadmap) · [호출 방법](docs/usage.md#mesher-v3)
+별도의 V3 Python API에서 STEP 메시와 솔버 입력을 생성할 수 있습니다. Case 2·3·6·7·8A·8B 검증 결과, 블라인드 CAD 34종 무충돌 게이트, `V3.1+` 확장 로드맵(저장소 통합 계획에 따라 독립 메셔는 `caelab-mesher`로 분리하고 `REA-BeidPrep`은 비교 기준 저장소로 전환하며, 1단계 출처 확인을 통과한 전처리 기능만 본 저장소로 통합)을 문서화했습니다. [V3 측정 결과](docs/mesher-v3-architecture-and-benchmarks.md#v30-stop-line-and-v31-roadmap) · [호출 방법](docs/usage.md#mesher-v3)
 
 | 작업 | 지원 범위 |
 |---|---|

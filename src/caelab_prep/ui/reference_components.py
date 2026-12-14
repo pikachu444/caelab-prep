@@ -180,7 +180,7 @@ class DockArrangement:
     def install(self, b: ReferenceBindings):
         b.model_dock.setWindowTitle(self.model_title)
         b.properties_dock.setWindowTitle(self.property_title)
-        b.model_dock.setMinimumWidth(170)
+        b.model_dock.setMinimumWidth(250 if self.adjacent else 200)
         b.properties_dock.setMinimumWidth(self.property_minimum)
         b.tree.setRootIsDecorated(True)
         b.tree.setIndentation(16)
@@ -370,7 +370,7 @@ class ReferenceAdapter:
             width = max(800, b.window.width())
             tree_width = round(width * .17)
             if self.key == "beidprep":
-                tree_width = max(175, min(210, round(width * .13)))
+                tree_width = max(250, min(340, round(width * .18)))
             property_minimum = self.docks.property_minimum if self.key == "beidprep" else 320
             b.window.resizeDocks([b.model_dock, b.properties_dock],
                 [tree_width, max(property_minimum, round(width * self.docks.property_fraction))], Qt.Orientation.Horizontal)

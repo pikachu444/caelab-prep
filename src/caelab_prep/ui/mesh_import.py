@@ -38,6 +38,9 @@ class ImportMeshDialog(QDialog):
     def __init__(self, session, parent=None, *, enable_viewport=True):
         super().__init__(parent)
         self.session, self.candidate, self.result = session, None, None
+        self._timestep_report = None
+        self.ui_language = str(getattr(parent, "ui_language", "en") or "en").strip().lower()
+        self.theme_mode = str(getattr(parent, "theme_mode", "light") or "light").strip().lower()
         self._task = None; self._cancel = threading.Event(); self._closing = False; self._adopting = False
         self._jobs = []
         self._stamp = session.describe()
@@ -81,6 +84,7 @@ class ImportMeshDialog(QDialog):
         self.cancel_button.setEnabled(False); commands.addWidget(self.inspect_button); commands.addWidget(self.cancel_button)
         column.addLayout(commands)
         self.summary = QLabel("No candidate. Inspection does not change the model."); self.summary.setWordWrap(True); column.addWidget(self.summary)
+        self.timestep_notice = QLabel(); self.timestep_notice.setObjectName("timestepNotice"); self.timestep_notice.setWordWrap(True); self.timestep_notice.hide(); column.addWidget(self.timestep_notice)
         self.inventory = QTableWidget(0, 4); self.inventory.setHorizontalHeaderLabels(["Dim.", "Type", "Count", "Role / support"])
         self.groups = QTableWidget(0, 3); self.groups.setHorizontalHeaderLabels(["Source physical group", "Native set", "Members"])
         self.quality = QTableWidget(0, 4); self.quality.setHorizontalHeaderLabels(["Element", "Type", "Quality", "Status"])
@@ -105,6 +109,7 @@ class ImportMeshDialog(QDialog):
         for field in (self.source, self.output): field.textEdited.connect(self._invalidate_candidate)
         self.length.currentIndexChanged.connect(self._invalidate_candidate)
         self.element_profile.currentIndexChanged.connect(self._profile_changed)
+        self.material.currentIndexChanged.connect(self._update_timestep_notice)
         self._profile_hint()
 
     def _show_error(self, error): self.error.setText(str(error))
@@ -121,7 +126,8 @@ class ImportMeshDialog(QDialog):
 
     def _invalidate_candidate(self):
         if self._task is not None: return
-        self.candidate = None; self.adopt_button.setEnabled(False)
+        self.candidate = None; self._timestep_report = None; self.adopt_button.setEnabled(False)
+        self.timestep_notice.clear(); self.timestep_notice.hide()
         self.summary.setText("Import settings changed. Inspect again before adoption.")
         for table in (self.inventory, self.groups, self.quality): table.setRowCount(0)
         if self.viewport: self.viewport.set_mesh({"points": [], "node_ids": [], "cells": []})
@@ -210,6 +216,30 @@ class ImportMeshDialog(QDialog):
             for column, value in enumerate(values): table.setItem(row, column, QTableWidgetItem(str(value)))
         table.resizeColumnsToContents()
 
+    def _update_timestep_notice(self):
+        if self.candidate is None:
+            self._timestep_report = None
+            self.timestep_notice.clear()
+            self.timestep_notice.hide()
+            return
+        from ..application.explicit_timestep import estimate_candidate_timestep, timestep_notice_style
+
+        report = estimate_candidate_timestep(
+            self.candidate,
+            self.session,
+            material_id=self.material.currentData(),
+            length_unit=self.length.currentData() or getattr(self.candidate, "length_unit", None),
+        )
+        self._timestep_report = report
+        if report is None:
+            self.timestep_notice.clear()
+            self.timestep_notice.hide()
+            return
+        ko = self.ui_language == "ko"
+        self.timestep_notice.setText(report.summary_ko if ko else report.summary_en)
+        self.timestep_notice.setStyleSheet(timestep_notice_style(report.severity, self.theme_mode))
+        self.timestep_notice.show()
+
     def present_candidate(self, candidate):
         self.candidate = candidate; self._stamp = self.session.describe(); self._references()
         count = sum(cell.dimension == candidate.dimension for cell in candidate.cells)
@@ -224,6 +254,7 @@ class ImportMeshDialog(QDialog):
         rows = [(identifier, "Unsupported", "—", "Blocks whole import") for identifier in candidate.quality.unsupported_ids] + rows
         self._rows(self.quality, rows[:100]); self.quality.setToolTip("The 100 worst elements. Every element is included in the inventory and validated.")
         if self.viewport: self.viewport.set_mesh(import_projection(candidate))
+        self._update_timestep_notice()
 
     def highlight_quality(self):
         if self.viewport is None or self.candidate is None: return

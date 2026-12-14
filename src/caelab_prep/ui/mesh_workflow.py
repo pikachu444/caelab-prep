@@ -1655,6 +1655,12 @@ class MeshCandidateDialog(QDialog):
             readout_layout.addWidget(widget)
         self.readout_frame.hide()
         form_layout.addWidget(self.readout_frame)
+        self._timestep_report = None
+        self.timestep_notice = QLabel(panel)
+        self.timestep_notice.setObjectName("timestepNotice")
+        self.timestep_notice.setWordWrap(True)
+        self.timestep_notice.hide()
+        form_layout.addWidget(self.timestep_notice)
 
         self.quality = QTableWidget(0, 4)
         self.quality.setHorizontalHeaderLabels(["요소", "유형", "품질", "상태"] if self._ko() else ["Element", "Type", "Quality", "Status"])
@@ -1737,6 +1743,8 @@ class MeshCandidateDialog(QDialog):
         self.allow_tet_fallback.toggled.connect(self._cad_inputs_changed)
         for field in (self.material, self.section, self.length):
             field.currentIndexChanged.connect(self._invalidate_replacement)
+        self.material.currentIndexChanged.connect(self._update_timestep_notice)
+        self.length.currentIndexChanged.connect(self._update_timestep_notice)
         self.replace.itemChanged.connect(self._invalidate_replacement)
         self.local_entity.currentIndexChanged.connect(self._local_selection_changed)
         self.sessionEvent.connect(self._session_changed)
@@ -1811,6 +1819,7 @@ class MeshCandidateDialog(QDialog):
             _style_vector_edit(ve, self.theme_mode)
         if self.viewport is not None and hasattr(self.viewport, "set_theme_mode"):
             self.viewport.set_theme_mode(self.theme_mode)
+        self._update_timestep_notice()
         if self.inspection_bar is not None:
             self.inspection_bar.apply_theme_mode(self.theme_mode)
         if self.candidate is not None and self.readout_frame.isVisible():
@@ -2281,6 +2290,9 @@ class MeshCandidateDialog(QDialog):
     def _invalidate_candidate(self, *, keep_entities=False):
         self._invalidate_replacement()
         self.candidate = None
+        self._timestep_report = None
+        self.timestep_notice.clear()
+        self.timestep_notice.hide()
         self.error.clear()
         self.quality.setRowCount(0)
         self.readout_frame.hide()
@@ -2926,6 +2938,32 @@ class MeshCandidateDialog(QDialog):
         self.readout_frame.show()
         return metrics
 
+    def _update_timestep_notice(self):
+        if not hasattr(self, "timestep_notice"):
+            return
+        if self.candidate is None:
+            self._timestep_report = None
+            self.timestep_notice.clear()
+            self.timestep_notice.hide()
+            return
+        from ..application.explicit_timestep import estimate_candidate_timestep, timestep_notice_style
+
+        unit = self.length.currentData() or getattr(self.candidate, "length_unit", None)
+        report = estimate_candidate_timestep(
+            self.candidate,
+            self.session,
+            material_id=self.material.currentData(),
+            length_unit=unit,
+        )
+        self._timestep_report = report
+        if report is None:
+            self.timestep_notice.clear()
+            self.timestep_notice.hide()
+            return
+        self.timestep_notice.setText(report.summary_ko if self._ko() else report.summary_en)
+        self.timestep_notice.setStyleSheet(timestep_notice_style(report.severity, self.theme_mode))
+        self.timestep_notice.show()
+
     def present_candidate(self, candidate):
         self._invalidate_replacement()
         self._presenting = True
@@ -2933,6 +2971,7 @@ class MeshCandidateDialog(QDialog):
             self._present_candidate(candidate)
         finally:
             self._presenting = False
+        self._update_timestep_notice()
         self._sync_adoption()
 
     def _present_candidate(self, candidate):

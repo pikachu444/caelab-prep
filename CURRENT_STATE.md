@@ -2,6 +2,20 @@
 
 실행 순서는 [단계 계획 앞부분](docs/execution-stages.md#execution-order)을 따릅니다. 첫 코드는 D03 표시 갱신이며 D23/D38의 기존 과업 확인, D24/D25 성능·편집 확대, D26–D31 메시·8제품 후속, D19 재료 적용, D33/D34/D36 실제 환경·전체 인수까지 이어갑니다. 이 문서의 N01–N26 상태와 7/16/3 분류는 유지합니다.
 
+## Wave 3B — 초기 기동(`PR-06`)·트리/하이라이트(`PR-05`)·Courant Δt 경고(`PR-07`) — 2026-12-14
+
+- **`PR-06` (#93 — VTK 지연 초기화 및 선택적 `vtkmodules.*` 로딩)**:
+  - `src/caelab_prep/ui/viewport.py`의 `MeshViewport`가 `import vtk` 전체 패키지 로딩을 제거하고 `_load_vtk_namespace()`를 통해 필요한 11개 `vtkmodules.*` 하위 모듈(`vtkCommonCore.reference`, `VTK_LINE`, `vtkFiltersCore.vtkExtractCells`, `vtkRenderingOpenGL2`, `vtkRenderingFreeType` 등)만 선택 로드합니다.
+  - 빈 모델로 `MainWindow()`를 생성·표시(`show()`)할 때는 `_vtk_ready=False`로 유지해 `vtk`/`vtkmodules`를 전혀 로드하지 않으며, 첫 비어 있지 않은 `set_mesh()` 또는 VTK 내부 속성 접근 시에만 지연 초기화(`showEvent` -> `QTimer.singleShot(0, _complete_show_init)`)됩니다.
+  - 동일 Windows PC 격리 서브프로세스 실측(3회 중앙값): `import vtk` `0.823s`(콜드 `5.983s`) → 선택 `vtkmodules.*` `0.308s`(2.67× 단축, 콜드 대비 19.3×), 빈 `MainWindow()+show()` `1.753s`(콜드 `2.885s`) → `0.147s`(11.9× 단축).
+- **`PR-05` (#92 — 모델 트리 잘림 해소 및 고대비 3D 선택 하이라이트)**:
+  - `src/caelab_prep/ui/reference_components.py`, `prep_workspace.py`, `main_window.py`(`LAYOUT_VERSION = 5`), `ui/widgets/tree.py`에서 `beidprep` 좌측 모델 도크 최소폭(`250px`)·초기 비율(`250..340px`/`260..360px`), 기본 열 폭 `(220, 56, 68, 40, 40)` 및 설명형 툴팁(빈 `native_scope` 2열은 빈 툴팁 유지)을 적용해 FHD 1920px 화면에서 `Crashbox Left` / `Crashbox Right` / `Impactor Rigid Wall`이 말줄임 없이 표시됩니다.
+  - `src/caelab_prep/ui/viewport.py`의 `_selection_highlight_rgb()`로 기존 주황색 `(0.95, 0.52, 0.12)`(Part 3 갈색 `(197, 159, 112)`와 혼동)를 라이트 모드 비비드 마젠타 `(0.86, 0.06, 0.44)`, 다크 모드 일렉트릭 시안 `(0.05, 0.92, 1.00)`(투명도 `0.48`, 선 두께 `2.5`)으로 교체했습니다.
+- **`PR-07` (#94 — 채택 전 Explicit Courant 최소 시간 간격($\Delta t_{\min}$) 계산 및 경고)**:
+  - `src/caelab_prep/application/explicit_timestep.py`에서 Tet4/Tet10·Hex8/Hex20·Wedge6/Wedge15·Pyramid5·Tri3/Tri6·Quad4/Quad8·Line2의 요소 특성 길이 $L_e$와 선택 재료(미선택 시 구조강 $E=210\text{ GPa}, \rho=7850\text{ kg/m}^3, \nu=0.3$ 추정) 음속 $c$ 기반 $\Delta t_{\min} = 0.9 \min(L_e / c)$를 계산하고, 기존 세션 모델과 비교해 5배 이상 감소하거나 $\Delta t_{\min} < 10^{-7}\text{ s}$ 또는 후보 내 10배 이상 편차 시 비차단 경고 배너를 띄웁니다.
+  - `ImportMeshDialog`(`src/caelab_prep/ui/mesh_import.py`) 및 `MeshCandidateDialog`(`src/caelab_prep/ui/mesh_workflow.py`)에 실시간 `timestep_notice` 배너를 연결해 후보 표시·재료/단위 변경·무효화 시 즉시 갱신됩니다.
+- **회귀 시험 등록**: [PR-05](tests/test_pr05_tree_and_highlight_ux.py), [PR-06](tests/test_pr06_lazy_vtk_startup.py), [PR-07](tests/test_pr07_explicit_timestep_warning.py)을 [CI 워크플로](.github/workflows/prep-tests.yml) `qt-document` 잡에 추가했습니다.
+
 ## 쉘 모핑 — 2026-12-12 반영
 
 - 2026-11-30에 만들고 병합하지 않았던 쉘 모핑을 현재 main에 옮겼습니다. 선택한 절점을 같은 변위로 옮기고 연결된 주변 쉘을 Rings/Distance·Dome/Cone·Fade로 감쇠시킵니다. 품질·영향 검토 후 한 Undo로 적용합니다. 감쇠식은 자체 설계입니다. [사용법](docs/usage.md#shell-node-morph)
