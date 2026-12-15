@@ -326,8 +326,8 @@ class MainWindow(PrepController, PrepWorkspace, QMainWindow):
             self.model_tree.model().setHeaderData(col, Qt.Orientation.Horizontal, title)
         if ko:
             self.model_tree.setColumnWidth(2, 88)
-            self.model_tree.setColumnWidth(3, 38)
-            self.model_tree.setColumnWidth(4, 34)
+            self.model_tree.setColumnWidth(3, 40)
+            self.model_tree.setColumnWidth(4, 40)
         else:
             self.model_tree.setColumnWidth(2, 95)
             self.model_tree.setColumnWidth(3, 40)

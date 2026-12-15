@@ -161,7 +161,7 @@ class ModelTree(QTreeView):
             self.setColumnWidth(column, width)
         self.setColumnHidden(3, True)
         self.setColumnHidden(4, True)
-        self.header().setMinimumSectionSize(34)
+        self.header().setMinimumSectionSize(40)
         self._indices, self._resetting = {}, False
         self._appearances = {}
         self._pressed_visibility = None
@@ -187,9 +187,9 @@ class ModelTree(QTreeView):
         if width is None:
             available = self.viewport().width() - sum(self.columnWidth(column)
                 for column in range(1, self._model.columnCount()) if not self.isColumnHidden(column))
-            width = max(92, available)
+            width = max(140, available)
         else:
-            width = max(92, width)
+            width = max(100, width)
         if self.columnWidth(0) == width:
             return
         self._sizing_columns = True

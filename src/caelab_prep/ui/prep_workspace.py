@@ -595,8 +595,8 @@ class PrepWorkspace:
                 self.model_tree.model().setHeaderData(col, Qt.Orientation.Horizontal, title)
             if ko:
                 self.model_tree.setColumnWidth(2, max(86, self.model_tree.columnWidth(2)))
-                self.model_tree.setColumnWidth(3, 38)
-                self.model_tree.setColumnWidth(4, 34)
+                self.model_tree.setColumnWidth(3, 40)
+                self.model_tree.setColumnWidth(4, 40)
             if self._selected_card_id not in self._card_refs:
                 self._selected_card_id = None
             self._restore_approved_selection()
