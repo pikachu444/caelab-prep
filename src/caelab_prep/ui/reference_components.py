@@ -42,16 +42,14 @@ class ReferenceBindings:
 
 def reference_style(key):
     return """
-    QWidget { font-family: 'Segoe UI'; font-size: 12px; }
-    QToolBar { padding: 1px 3px; spacing: 2px; }
-    QToolButton { min-height: 19px; padding: 2px 4px; }
-    QTreeView::item { padding: 0 2px; }
-    QDockWidget::title { padding: 3px 6px; }
-    QLineEdit, QComboBox { min-height: 20px; padding: 1px 4px; }
-    QLabel#propertyTitle { font-size: 12px; }
-    QHeaderView::section { padding: 2px 5px; }
-    QTabBar::tab { padding: 3px 8px; }
-    QLabel#commandGroup { color: #52606a; font-size: 11px; }
+    QToolBar { padding: 2px 4px; spacing: 3px; }
+    QToolButton { min-height: 20px; padding: 2px 5px; }
+    QTreeView::item { padding: 1px 2px; }
+    QDockWidget::title { padding: 4px 8px; }
+    QLineEdit, QComboBox { min-height: 22px; padding: 2px 5px; }
+    QHeaderView::section { padding: 3px 6px; }
+    QTabBar::tab { padding: 4px 9px; }
+    QLabel#commandGroup { font-size: 10px; }
     QTabWidget#referenceCommands::pane { border: 0; }
     """
 

@@ -44,6 +44,9 @@ class _PropertyRow(QFrame):
         unit_layout.setContentsMargins(2, 0, 2, 0)
         if unit_widget is not None:
             if isinstance(unit_widget, QLabel):
+                unit_widget.setObjectName("propertyUnitBadge")
+                unit_widget.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                unit_widget.setMinimumWidth(46)
                 unit_widget.setWordWrap(True)
             unit_widget.setToolTip(unit_widget.currentText() if isinstance(unit_widget, QComboBox) else unit_widget.text())
             unit_layout.addWidget(unit_widget)

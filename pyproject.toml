@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 dependencies = [
-    "caelab-mesher @ git+https://github.com/pikachu444/caelab-mesher.git@738633a3f2d9c9ae087bc1c435bc8152d115e5ec",
+    "caelab-mesher @ git+https://github.com/pikachu444/caelab-mesher.git@c801917aff7cf43b71629ebe113a37c9c0221000",
     "filelock>=3.13",
 ]
 

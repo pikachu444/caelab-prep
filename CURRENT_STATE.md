@@ -1,5 +1,11 @@
 # 현재 구현과 남은 작업
 
+## Track 2 (`[PREP-TRACK2]` [#107](https://github.com/pikachu444/caelab-prep/issues/107)) 범용 CAD 메셔 Phase 1–3 통합 및 GUI/UX 개선 — 2026-12-16
+
+- **`caelab_prep.application.general_mesher` 신설**: 공개 `caelab-mesher` Phase 1–3(`MeshRequest`, `read_msh_package`, `reopen_report`)를 호출하는 `GeneralMeshOptions`, `GeneralMesherCandidate`, `generate_general_mesh_candidate` 계약을 추가해 `Tri3`·`Quad4`·`Tet4`·`Hex8`·`Wedge6`·`Tri6`·`Quad8`·`Tet10`·`Hex20`·`Wedge15` 전 10종 물리 계열과 `MSH 2.2` 사이드카·`CalculiX` 포함 변환·`PrepSession` 채택/Undo/솔버 게이트를 연결했습니다(`_PYRAMID_TYPES` 차단 유지).
+- **`MainWindow`/`PrepWorkspace`/`MeshCandidateDialog` UI/UX 개선**: 다크 모드 `ModelTree` 아이콘 테마 동기화 및 열 너비 정규화, 통일된 타이포그래피·단위 배지, 좁은 화면(`900×700`) 반응형 2단 `ViewportInspectionBar`·하단 툴바 전환, 그리고 `MeshCandidateDialog` 내 **`범용 CAD 메셔`** 탭(비동기 진행률·단계 체크포인트, 단일 비준수/요소 표, 하이브리드 분율/2차 Bernstein 인증/품질 기준 평가·불합격 요소 3D 강조)을 추가했습니다.
+- **회귀 시험 및 CI 등록**: `tests/test_general_mesher_integration.py`·`tests/test_general_mesher_ui.py`를 작성해 [CI 워크플로](.github/workflows/prep-tests.yml) `document` / `qt-document` 잡에 등록했습니다.
+
 ## Stage 3B (`[CONS-03B]` [#105](https://github.com/pikachu444/caelab-prep/issues/105)) 메셔 패키지 연동 완료 — 2026-12-15
 
 - `caelab-mesher`를 [`738633a`](https://github.com/pikachu444/caelab-mesher/commit/738633a3f2d9c9ae087bc1c435bc8152d115e5ec)에 고정했습니다. Gmsh CAD 생성·검사, 형상 판정, 품질 계산, MSH 2.2/4.1 파싱, 하이브리드 단일 솔리드·조립체 생성과 공용 후보 자료형은 이 패키지를 사용합니다. 기존 환경은 `python -m pip install -e ".[gui,cad]"`로 갱신합니다.

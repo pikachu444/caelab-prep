@@ -55,6 +55,7 @@ _KO_ACTION_LABELS = {
     "edit.redo": "다시 실행",
     "edit.reload": "속성 다시 읽기",
     "mesh.import": "외부 메시 가져오기…",
+    "mesh.general_mesher": "범용 CAD 메시 (caelab-mesher)…",
     "mesh.candidate": "CAD / 메시 후보 검토…",
     "mesh.structured_builder": "구조화 사각 / 스윕 육면체 메시…",
     "mesh.geometry_features": "형상 특징선 검사…",
@@ -163,6 +164,7 @@ class MainWindow(PrepController, PrepWorkspace, QMainWindow):
         self._unsubscribe = self.session.subscribe(self._sessionEvent.emit)
         self._live_control = None
         self._live_label = QLabel("Live control: off")
+        self._live_label.hide()
         self.statusBar().addPermanentWidget(self._live_label)
         menu = QMenu("&Automation", self.menuBar())
         self.menuBar().addMenu(menu)
@@ -181,6 +183,7 @@ class MainWindow(PrepController, PrepWorkspace, QMainWindow):
         summary = summary or self._summary()
         loaded = bool(summary.get("document_id"))
         editable = not self._busy and not self._replacement_conflict
+        self.mesh_workflow.general_mesh_action.setEnabled(loaded and editable)
         self.mesh_workflow.structured_mesh_action.setEnabled(loaded and editable)
 
     def _compose_window_stylesheet(self) -> str:
@@ -225,6 +228,8 @@ class MainWindow(PrepController, PrepWorkspace, QMainWindow):
             self.viewport.set_theme_mode(target)
         if hasattr(self, "viewport_inspection_bar"):
             self.viewport_inspection_bar.apply_theme_mode(target)
+        if hasattr(self, "model_tree") and hasattr(self.model_tree, "set_theme_mode"):
+            self.model_tree.set_theme_mode(target)
         active_dialog = getattr(self.mesh_workflow, "dialog", None)
         if active_dialog is not None and hasattr(active_dialog, "apply_theme_mode"):
             active_dialog.apply_theme_mode(target)
@@ -320,13 +325,14 @@ class MainWindow(PrepController, PrepWorkspace, QMainWindow):
         for col, title in enumerate(headers):
             self.model_tree.model().setHeaderData(col, Qt.Orientation.Horizontal, title)
         if ko:
-            self.model_tree.setColumnWidth(2, 72)
-            self.model_tree.setColumnWidth(3, 46)
-            self.model_tree.setColumnWidth(4, 46)
+            self.model_tree.setColumnWidth(2, 88)
+            self.model_tree.setColumnWidth(3, 40)
+            self.model_tree.setColumnWidth(4, 40)
         else:
             self.model_tree.setColumnWidth(2, 95)
             self.model_tree.setColumnWidth(3, 40)
             self.model_tree.setColumnWidth(4, 40)
+        self.model_tree._fit_name_column()
         self.messages.setHeaderLabels(["수준", "메시지"] if ko else ["Level", "Message"])
 
         if getattr(self, "_automatic_sidebar", False):
@@ -402,6 +408,7 @@ class MainWindow(PrepController, PrepWorkspace, QMainWindow):
             if state["status"] == "stopping": text = "Live control: stopping worker…"
             elif state.get("active_jobs"): text += " · meshing"
         self._live_label.setText(text)
+        self._live_label.setVisible(active)
         self._live_label.setToolTip(state.get("descriptor_path", ""))
         self.start_live_action.setEnabled(not active); self.stop_live_action.setEnabled(active)
 

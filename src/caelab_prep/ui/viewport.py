@@ -1509,17 +1509,26 @@ class ViewportInspectionBar(QFrame):
         self._chips: list[tuple[str, QFrame, QFrame, QLabel]] = []
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(8, 2, 8, 2)
+        outer.setContentsMargins(8, 3, 8, 3)
         outer.setSpacing(3)
 
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(5)
-        outer.addLayout(row)
+        self._controls_container = QWidget(self)
+        self._controls_container.setObjectName("inspectionControlsRow")
+        ctrl_sp = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        ctrl_sp.setHeightForWidth(True)
+        self._controls_container.setSizePolicy(ctrl_sp)
+        self._controls_layout = _ChipFlowLayout(self._controls_container, h_spacing=10, v_spacing=3)
+        self._controls_layout.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(self._controls_container)
 
-        self.section_label = QLabel()
+        self._section_controls = QWidget(self._controls_container)
+        section_row = QHBoxLayout(self._section_controls)
+        section_row.setContentsMargins(0, 0, 0, 0)
+        section_row.setSpacing(2)
+
+        self.section_label = QLabel(self._section_controls)
         self.section_label.setObjectName("propertyLabel")
-        row.addWidget(self.section_label)
+        section_row.addWidget(self.section_label)
 
         self.axis_group = QButtonGroup(self)
         self.axis_group.setExclusive(True)
@@ -1530,43 +1539,48 @@ class ViewportInspectionBar(QFrame):
             ("y", "sliceAxisY"),
             ("z", "sliceAxisZ"),
         ):
-            btn = QToolButton(self)
+            btn = QToolButton(self._section_controls)
             btn.setObjectName(obj_name)
             btn.setCheckable(True)
             self.axis_group.addButton(btn)
             self.axis_buttons[key] = btn
-            row.addWidget(btn)
+            section_row.addWidget(btn)
         self.axis_buttons["off"].setChecked(True)
 
-        self.slice_slider = QSlider(Qt.Orientation.Horizontal, self)
+        self.slice_slider = QSlider(Qt.Orientation.Horizontal, self._section_controls)
         self.slice_slider.setObjectName("sliceFractionSlider")
         self.slice_slider.setRange(5, 95)
         self.slice_slider.setValue(50)
         self.slice_slider.setSingleStep(1)
         self.slice_slider.setPageStep(5)
-        self.slice_slider.setMinimumWidth(60)
-        self.slice_slider.setMaximumWidth(100)
-        row.addWidget(self.slice_slider)
+        self.slice_slider.setFixedWidth(54)
+        section_row.addWidget(self.slice_slider)
 
-        self.slice_value_label = QLabel("50%", self)
+        self.slice_value_label = QLabel("50%", self._section_controls)
         self.slice_value_label.setObjectName("propertySubtitle")
         self.slice_value_label.setMinimumWidth(30)
         self.slice_value_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        row.addWidget(self.slice_value_label)
+        section_row.addWidget(self.slice_value_label)
 
-        self.flip_button = QToolButton(self)
+        self.flip_button = QToolButton(self._section_controls)
         self.flip_button.setObjectName("sliceFlipButton")
         self.flip_button.setCheckable(True)
-        row.addWidget(self.flip_button)
+        section_row.addWidget(self.flip_button)
+        self._controls_layout.addWidget(self._section_controls)
 
-        self._divider = QFrame(self)
+        self._color_controls = QWidget(self._controls_container)
+        color_row = QHBoxLayout(self._color_controls)
+        color_row.setContentsMargins(0, 0, 0, 0)
+        color_row.setSpacing(4)
+
+        self._divider = QFrame(self._color_controls)
         self._divider.setFrameShape(QFrame.Shape.VLine)
-        self._divider.setFixedWidth(1)
-        row.addWidget(self._divider)
+        self._divider.setFixedSize(1, 16)
+        color_row.addWidget(self._divider)
 
-        self.color_label = QLabel()
+        self.color_label = QLabel(self._color_controls)
         self.color_label.setObjectName("propertyLabel")
-        row.addWidget(self.color_label)
+        color_row.addWidget(self.color_label)
 
         self.color_group = QButtonGroup(self)
         self.color_group.setExclusive(True)
@@ -1575,14 +1589,14 @@ class ViewportInspectionBar(QFrame):
             ("part", "colorModePart"),
             ("element_family", "colorModeElementFamily"),
         ):
-            btn = QToolButton(self)
+            btn = QToolButton(self._color_controls)
             btn.setObjectName(obj_name)
             btn.setCheckable(True)
             self.color_group.addButton(btn)
             self.color_buttons[key] = btn
-            row.addWidget(btn)
+            color_row.addWidget(btn)
         self.color_buttons["part"].setChecked(True)
-        row.addStretch(1)
+        self._controls_layout.addWidget(self._color_controls)
 
         self.legend_container = QWidget(self)
         self.legend_container.setObjectName("elementFamilyLegend")
@@ -1615,6 +1629,7 @@ class ViewportInspectionBar(QFrame):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        self._sync_controls_height()
         self._sync_legend_height()
 
     def _invalidate_bar_geometry(self) -> None:
@@ -1625,6 +1640,21 @@ class ViewportInspectionBar(QFrame):
         if parent is not None and parent.layout() is not None:
             parent.layout().invalidate()
             parent.layout().activate()
+
+    def _sync_controls_height(self) -> None:
+        for grp in (self._section_controls, self._color_controls):
+            grp.layout().activate()
+            sh = grp.layout().sizeHint()
+            grp.setMinimumSize(sh)
+            grp.resize(sh)
+        outer_m = self.layout().contentsMargins()
+        avail_w = max(160, self.width() - outer_m.left() - outer_m.right())
+        needed_h = max(24, self._controls_layout.heightForWidth(avail_w))
+        if self._controls_container.height() != needed_h or self._controls_container.minimumHeight() != needed_h:
+            self._controls_container.setFixedHeight(needed_h)
+        self._controls_layout.invalidate()
+        self._controls_layout.activate()
+        self._divider.setVisible(self._color_controls.y() <= self._section_controls.y() + 4)
 
     def _sync_legend_height(self) -> None:
         if not self.legend_container.isVisible() or self.legend_layout.count() == 0:
@@ -1828,4 +1858,7 @@ class ViewportInspectionBar(QFrame):
             if ko
             else "Color elements by 3D element family (Hex8 / Wedge6 / Pyramid5 / Tet4)"
         )
+        for widget in (self.section_label, self.color_label, self.flip_button, *self.axis_buttons.values(), *self.color_buttons.values()):
+            widget.setMinimumWidth(widget.sizeHint().width())
+        self._sync_controls_height()
         self._rebuild_legend()
