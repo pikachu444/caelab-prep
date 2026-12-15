@@ -167,6 +167,27 @@ class _SelectionTypeMenu(QObject):
         return False
 
 
+class _ViewToolbarResponsiveFilter(QObject):
+    """Switch bottom view toolbar to compact icon-only when viewport width is narrow."""
+
+    def __init__(self, frame, toolbar):
+        super().__init__(frame)
+        self.frame = frame
+        self.toolbar = toolbar
+
+    def eventFilter(self, watched, event):
+        if watched is self.frame and event.type() == QEvent.Type.Resize:
+            narrow = self.frame.width() < 560
+            style = (
+                Qt.ToolButtonStyle.ToolButtonIconOnly
+                if narrow
+                else Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+            )
+            if self.toolbar.toolButtonStyle() != style:
+                self.toolbar.setToolButtonStyle(style)
+        return False
+
+
 class PrepWorkspace:
     """Qt presentation mixed into MainWindow; keeps the host's public UI handles."""
 
@@ -277,7 +298,10 @@ class PrepWorkspace:
         self.viewport_frame = ViewportFrame(content, "Model")
         self.viewport_frame.title.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         self.viewport_frame.context.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Preferred)
-        self.viewport_frame.header.addWidget(self._view_commands())
+        view_bar = self._view_commands()
+        self.viewport_frame.header.addWidget(view_bar)
+        self._view_toolbar_filter = _ViewToolbarResponsiveFilter(self.viewport_frame, view_bar)
+        self.viewport_frame.installEventFilter(self._view_toolbar_filter)
         self.viewport_frame.layout().insertWidget(1, self.viewport_inspection_bar)
         self.setCentralWidget(self.viewport_frame)
 
@@ -570,9 +594,9 @@ class PrepWorkspace:
             for col, title in enumerate(headers):
                 self.model_tree.model().setHeaderData(col, Qt.Orientation.Horizontal, title)
             if ko:
-                self.model_tree.setColumnWidth(2, max(68, self.model_tree.columnWidth(2)))
-                self.model_tree.setColumnWidth(3, max(46, self.model_tree.columnWidth(3)))
-                self.model_tree.setColumnWidth(4, max(46, self.model_tree.columnWidth(4)))
+                self.model_tree.setColumnWidth(2, max(86, self.model_tree.columnWidth(2)))
+                self.model_tree.setColumnWidth(3, 38)
+                self.model_tree.setColumnWidth(4, 34)
             if self._selected_card_id not in self._card_refs:
                 self._selected_card_id = None
             self._restore_approved_selection()

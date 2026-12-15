@@ -7,7 +7,7 @@ from PySide6.QtGui import QColor, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (QAbstractItemView, QHeaderView, QStyledItemDelegate,
                               QStyle, QStyleOptionViewItem, QTreeView)
 
-from ..design import TOKENS, icon
+from ..design import TOKENS, icon, tokens_for_theme
 
 
 def field(item, name, default=None):
@@ -16,6 +16,7 @@ def field(item, name, default=None):
 
 _GROUP = int(Qt.ItemDataRole.UserRole) + 1
 _COUNT = _GROUP + 1
+_ICON_NAME = _COUNT + 1
 
 
 @dataclass(frozen=True)
@@ -58,35 +59,41 @@ class _FittingDelegate(QStyledItemDelegate):
 class _ObjectDelegate(QStyledItemDelegate):
     """Group bands and compact metadata share the native selection/focus path."""
 
+    def _palette(self):
+        mode = getattr(self.parent(), "_theme_mode", "light")
+        return tokens_for_theme(mode)
+
     def sizeHint(self, option, index):
+        palette = self._palette()
         hint = super().sizeHint(option, index)
-        return QSize(hint.width(), 20 if index.data(_GROUP) else TOKENS["tree_row_height"])
+        return QSize(hint.width(), 22 if index.data(_GROUP) else palette["tree_row_height"])
 
     def paint(self, painter, option, index):
+        palette = self._palette()
         if not index.data(_GROUP):
             native = QStyleOptionViewItem(option)
             self.initStyleOption(native, index)
             if index.column() > 0:
-                native.palette.setColor(native.palette.ColorRole.Text, QColor(TOKENS["muted"]))
+                native.palette.setColor(native.palette.ColorRole.Text, QColor(palette["muted"]))
             super().paint(painter, native, index)
             return
         painter.save()
         rect = option.rect
-        painter.fillRect(rect, QColor(TOKENS["raised"]))
-        painter.setPen(QColor(TOKENS["divider"]))
+        painter.fillRect(rect, QColor(palette["raised"]))
+        painter.setPen(QColor(palette["divider"]))
         painter.drawLine(rect.bottomLeft(), rect.bottomRight())
         if index.column() == 0:
             font = option.font
             font.setWeight(font.Weight.DemiBold)
             painter.setFont(font)
-            painter.setPen(QColor(TOKENS["group_heading"]))
+            painter.setPen(QColor(palette["group_heading"]))
             text = option.fontMetrics.elidedText(str(index.data() or ""), Qt.TextElideMode.ElideRight, max(10, rect.width() - 32))
             painter.drawText(rect.adjusted(4, 0, -28, 0), Qt.AlignmentFlag.AlignVCenter, text)
             badge = QRectF(rect.right() - 25, rect.top() + 2, 21, max(12, rect.height() - 4))
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(TOKENS["surface"]))
+            painter.setBrush(QColor(palette["surface"]))
             painter.drawRoundedRect(badge, 2, 2)
-            painter.setPen(QColor(TOKENS["muted"]))
+            painter.setPen(QColor(palette["muted"]))
             badge_font = option.font
             badge_font.setPointSize(max(7, badge_font.pointSize() - 2))
             painter.setFont(badge_font)
@@ -154,12 +161,13 @@ class ModelTree(QTreeView):
             self.setColumnWidth(column, width)
         self.setColumnHidden(3, True)
         self.setColumnHidden(4, True)
-        self.header().setMinimumSectionSize(40)
+        self.header().setMinimumSectionSize(34)
         self._indices, self._resetting = {}, False
         self._appearances = {}
         self._pressed_visibility = None
         self._name_width = None
         self._sizing_columns = False
+        self._theme_mode = "light"
         self.header().sectionResized.connect(self._column_resized)
         self.header().geometriesChanged.connect(self._fit_name_column)
         self.selectionModel().currentChanged.connect(self._selected)
@@ -179,9 +187,9 @@ class ModelTree(QTreeView):
         if width is None:
             available = self.viewport().width() - sum(self.columnWidth(column)
                 for column in range(1, self._model.columnCount()) if not self.isColumnHidden(column))
-            width = max(140, available)
+            width = max(92, available)
         else:
-            width = max(100, width)
+            width = max(92, width)
         if self.columnWidth(0) == width:
             return
         self._sizing_columns = True
@@ -189,6 +197,21 @@ class ModelTree(QTreeView):
             self.setColumnWidth(0, width)
         finally:
             self._sizing_columns = False
+
+    def set_theme_mode(self, mode: str) -> None:
+        target = "dark" if str(mode).strip().lower() == "dark" else "light"
+        self._theme_mode = target
+        for row in range(self._model.rowCount()):
+            group_item = self._model.item(row, 0)
+            if group_item is None:
+                continue
+            for child_row in range(group_item.rowCount()):
+                child = group_item.child(child_row, 0)
+                if child is None:
+                    continue
+                icon_name = child.data(_ICON_NAME) or "card"
+                child.setIcon(icon(icon_name, theme=target))
+        self.viewport().update()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -225,10 +248,12 @@ class ModelTree(QTreeView):
                 raw_tip = str(field(node, "tooltip", "") or "")
                 base_tip = raw_tip if (not raw_tip or label in raw_tip) else f"{label}\n{raw_tip}"
                 descriptive_tip = base_tip or (f"{label} ({native})" if native and native not in label else label)
-                cells = [QStandardItem(icon(field(node, "icon", "card")), label),
+                icon_name = str(field(node, "icon", "card") or "card")
+                cells = [QStandardItem(icon(icon_name, theme=self._theme_mode), label),
                          QStandardItem(str(field(ref, "kind", ""))), QStandardItem(str(native)),
                          QStandardItem(), QStandardItem()]
                 cells[0].setData(ref, Qt.ItemDataRole.UserRole)
+                cells[0].setData(icon_name, _ICON_NAME)
                 cells[0].setToolTip(descriptive_tip)
                 cells[1].setToolTip(descriptive_tip)
                 cells[2].setToolTip(str(native))
