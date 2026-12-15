@@ -2,6 +2,7 @@ name: Prep document and adapters
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -14,6 +15,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   document:
@@ -207,7 +212,8 @@ jobs:
           xvfb-run -a -s "-screen 0 1920x1080x24" python -m pytest -v -ra --require-no-skips
           tests/test_prep_hybrid_slice_gui.py tests/test_prep_theme_and_hex_builder_ui.py
       - uses: actions/upload-artifact@v4
-        if: always()
+        # Keep the ~35 MB render evidence on main merges and on failures only.
+        if: always() && (github.ref == 'refs/heads/main' || failure())
         with:
           name: native-linux-render
           path: render-evidence/
@@ -431,7 +437,8 @@ jobs:
       - name: Exact Engine and separate physical history with a 120 second native budget
         run: python scripts/evaluation/representative_native.py run --output representative-evidence --solver-root "$PWD/solver/OpenCourant" --budget 120
       - uses: actions/upload-artifact@v4
-        if: always()
+        # Keep the ~64 MB evidence on main merges and on failures only.
+        if: always() && (github.ref == 'refs/heads/main' || failure())
         with:
           name: representative-native-evidence
           # Includes public inputs and diagnostic outputs, never solver executables.
