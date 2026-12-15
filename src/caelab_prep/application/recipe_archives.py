@@ -7,7 +7,7 @@ import json
 
 from ..cae_core import PrepError
 from .projection import readonly, mutable
-from .structured_geometry import validate_recipe
+from .structured_geometry import MAX_RECIPE_BYTES, validate_recipe
 from .structured_mesh import _loads_json, validate_recipe_edit
 
 
