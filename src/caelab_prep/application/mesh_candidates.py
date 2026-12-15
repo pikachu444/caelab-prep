@@ -10,8 +10,7 @@ Metric background: https://github.com/sandialabs/verdict (SAND2007-2853).
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass, field
-import hashlib
+from dataclasses import dataclass, field, replace
 import json
 import math
 import os
@@ -19,47 +18,15 @@ from pathlib import Path
 import subprocess
 import sys
 from typing import NamedTuple
-from uuid import UUID
+
+from caelab_mesher.application.mesh_candidates import (
+    CellInventory, CellQuality, MeshCandidate as MesherCandidate, MeshCell, MeshGroup,
+    MeshNode, MeshPart, NativeMesh as MesherNativeMesh, QualityLimits, QualityReport,
+    _cells, _cross, _nodes, _positive, _quality as _mesher_quality, _sub, _uuid, tetrahedron_quality, triangle_quality,
+)
+from caelab_mesher.assets import AssetDigest, sha256_file as _sha
 
 from ..cae_core.errors import PrepError
-
-
-@dataclass(frozen=True)
-class QualityLimits:
-    minimum_triangle: float = 0.1
-    minimum_tetrahedron: float = 0.1
-    relative_degeneracy: float = 1e-12
-
-    def __post_init__(self):
-        for value in (self.minimum_triangle, self.minimum_tetrahedron):
-            if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1:
-                raise PrepError("invalid_quality_limit", "Quality thresholds must be finite and between 0 and 1.")
-        if (type(self.relative_degeneracy) not in (int, float)
-                or not math.isfinite(self.relative_degeneracy) or not 0 < self.relative_degeneracy < 1):
-            raise PrepError("invalid_quality_limit", "A positive relative degeneracy tolerance below 1 is required.")
-
-
-@dataclass(frozen=True)
-class MeshNode:
-    id: int
-    xyz: tuple[float, float, float]
-
-
-@dataclass(frozen=True)
-class MeshCell:
-    id: int
-    dimension: int
-    element_type: int
-    element_name: str
-    order: int
-    node_ids: tuple[int, ...]
-    part_uuid: str | None
-
-    @property
-    def kind(self):
-        return {(2, 2, 1, 3): "triangle3", (3, 4, 1, 4): "tetra4",
-                (2, 9, 2, 6): "triangle6", (3, 11, 2, 10): "tetra10"}.get(
-            (self.dimension, self.element_type, self.order, len(self.node_ids)))
 
 
 class PhysicalFamily(NamedTuple):
@@ -105,110 +72,17 @@ class TieSurface:
 
 
 @dataclass(frozen=True)
-class MeshPart:
-    uuid: str
-    dimension: int
-    backend_tag: int
-    name: str
-    element_ids: tuple[int, ...]
-    boundary_uuids: tuple[str, ...] = ()
-    volume_orientations: tuple[tuple[str, int], ...] = ()
+class NativeMesh(MesherNativeMesh):
+    """Prep retains solver ties and the editable document's source path."""
 
-
-@dataclass(frozen=True)
-class CellInventory:
-    dimension: int
-    element_type: int
-    element_name: str
-    order: int
-    count: int
-    role: str
-    supported: bool
-
-
-@dataclass(frozen=True)
-class CellQuality:
-    element_id: int
-    kind: str
-    q: float
-    signed_measure: float
-    problem: str | None
-
-
-@dataclass(frozen=True)
-class QualityReport:
-    limits: QualityLimits
-    cells: tuple[CellQuality, ...]
-    unsupported_ids: tuple[int, ...]
-
-    @property
-    def passed(self):
-        return not self.unsupported_ids and all(item.problem is None for item in self.cells)
-
-    @property
-    def problem_ids(self):
-        return tuple(item.element_id for item in self.cells if item.problem) + self.unsupported_ids
-
-    def minimum(self, kind):
-        return min((item.q for item in self.cells if item.kind == kind), default=None)
-
-
-@dataclass(frozen=True)
-class AssetDigest:
-    kind: str
-    path: str
-    sha256: str
-
-
-@dataclass(frozen=True)
-class MeshGroup:
-    """A source-defined set; members are source node or physical element IDs."""
-    key: str
-    name: str
-    kind: str
-    member_ids: tuple[int, ...]
-
-
-@dataclass(frozen=True)
-class NativeMesh:
-    """Solver-neutral physical cells, with the complete source inventory.
-
-    omitted_boundary_cells counts every excluded lower-dimensional cell,
-    including geometric edges/vertices. All source nodes are retained and any
-    node unused by the selected physical elements is explicitly listed.
-    """
-    nodes: tuple[MeshNode, ...]
-    elements: tuple[MeshCell, ...]
-    parts: tuple[MeshPart, ...]
-    length_unit: str
-    geometry_resource_uuid: str | None
-    mesh_uuid: str
-    dimension: int
-    inventory: tuple[CellInventory, ...]
-    omitted_boundary_cells: int
-    unused_node_ids: tuple[int, ...]
-    assets: tuple[AssetDigest, ...]
-    source_kind: str = "cad_gmsh"
-    groups: tuple[MeshGroup, ...] = ()
     ties: tuple[TieSurface, ...] = ()
     original_source_path: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
-class MeshCandidate:
-    geometry_resource_uuid: str
-    geometry_revision: int
-    mesh_uuid: str
-    mesh_revision: int
-    length_unit: str
-    dimension: int
-    nodes: tuple[MeshNode, ...]
-    cells: tuple[MeshCell, ...]
-    parts: tuple[MeshPart, ...]
-    inventory: tuple[CellInventory, ...]
-    quality: QualityReport
-    assets: tuple[AssetDigest, ...]
-    backend_version: str
+class MeshCandidate(MesherCandidate):
+    """Extend mesher data with Prep's physical-family admission evidence."""
+
     original_source_path: str | None = None
     positive_jacobian_ids: tuple[int, ...] = ()
 
@@ -217,144 +91,38 @@ class MeshCandidate:
                                     unsupported_ids=self.quality.unsupported_ids)
 
     def _to_native_mesh(self, dimension=None, *, length_unit, unsupported_ids):
-        dimension = self.dimension if dimension is None else dimension
-        if type(dimension) is not int or dimension != self.dimension:
-            raise PrepError("mesh_dimension", "Use the candidate's generated dimension; solid boundary facets are not shell elements.")
-        unit = self.length_unit if length_unit is None else length_unit
-        if unit not in ("mm", "m", "cm"):
-            raise PrepError("unknown_length_unit", "Assign mm, cm or m explicitly before adopting this mesh.")
-        if self.length_unit != "unknown" and unit != self.length_unit:
-            raise PrepError("unit_mismatch", "Changing the declared unit requires coordinate conversion, not relabeling.")
-        problems = tuple(cell.element_id for cell in self.quality.cells if cell.problem is not None)
-        if problems or unsupported_ids:
-            raise PrepError("mesh_quality", "The mesh has unsupported, inverted, degenerate or poor-quality elements.",
-                            {"element_ids": list(problems + unsupported_ids),
-                             "unsupported_ids": list(unsupported_ids)})
-        if self.dimension == 3 and any(item.role == "shell" for item in self.inventory):
-            raise PrepError("mixed_dimension_mesh", "Free shell surfaces coexist with solids; mixed-dimensional adoption needs an explicit part policy.")
-        elements = tuple(cell for cell in self.cells if cell.dimension == dimension)
-        if not elements:
-            raise PrepError("empty_mesh", "The candidate has no elements in its generated dimension.")
-        used = {identifier for cell in elements for identifier in cell.node_ids}
-        return NativeMesh(self.nodes, elements, tuple(part for part in self.parts if part.dimension == dimension),
-                          unit, self.geometry_resource_uuid, self.mesh_uuid, dimension, self.inventory,
-                          sum(cell.dimension < dimension for cell in self.cells),
-                          tuple(node.id for node in self.nodes if node.id not in used), self.assets,
-                          original_source_path=self.original_source_path)
-
-
-def _positive(value, label):
-    if type(value) is not int or value <= 0:
-        raise PrepError("invalid_candidate", f"{label} must be a positive integer.")
-    return value
-
-
-def _uuid(value):
-    if not isinstance(value, str):
-        raise PrepError("invalid_candidate", "Geometry and mesh identities must be UUID strings.")
-    try:
-        return str(UUID(value))
-    except ValueError as exc:
-        raise PrepError("invalid_candidate", "Malformed geometry or mesh UUID.") from exc
-
-
-def _sha(path):
-    try:
-        with Path(path).open("rb") as stream:
-            return hashlib.file_digest(stream, "sha256").hexdigest()
-    except OSError as exc:
-        raise PrepError("candidate_asset", f"Cannot read candidate asset: {path}") from exc
-
-
-def _nodes(data):
-    ids, coordinates = data["ids"], data["coordinates"]
-    if len(ids) != len(coordinates) or not ids:
-        raise PrepError("invalid_candidate", "Node IDs and coordinates must have equal, nonzero length.")
-    result = []
-    for identifier, xyz in zip(ids, coordinates):
-        _positive(identifier, "Node ID")
-        if len(xyz) != 3 or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in xyz):
-            raise PrepError("invalid_candidate", "Every node needs three finite coordinates.")
-        result.append(MeshNode(identifier, tuple(float(value) for value in xyz)))
-    if len({node.id for node in result}) != len(result):
-        raise PrepError("invalid_candidate", "Duplicate node IDs.")
-    return tuple(result)
-
-
-def triangle_quality(points):
-    """Return q, unsigned area, and area divided by the longest edge squared."""
-    edges = [_sub(points[j], points[i]) for i, j in ((0, 1), (1, 2), (2, 0))]
-    scale = max((math.hypot(*edge) for edge in edges), default=0)
-    if not scale:
-        return 0.0, 0.0, 0.0
-    a, b = (_scale(_sub(points[i], points[0]), scale) for i in (1, 2))
-    area_scaled = math.hypot(*_cross(a, b)) / 2
-    denominator = sum(sum(v * v for v in _scale(edge, scale)) for edge in edges)
-    return min(1.0, 4 * math.sqrt(3) * area_scaled / denominator), area_scaled * scale * scale, area_scaled
-
-
-def tetrahedron_quality(points):
-    """Return mean ratio, signed volume, and scale-normalized signed volume.
-
-    q uses |V| by definition; callers must reject V <= 0 independently.
-    """
-    edges = [_sub(points[j], points[i]) for i in range(4) for j in range(i + 1, 4)]
-    scale = max((math.hypot(*edge) for edge in edges), default=0)
-    if not scale:
-        return 0.0, 0.0, 0.0
-    a, b, c = (_scale(_sub(points[i], points[0]), scale) for i in (1, 2, 3))
-    volume_scaled = sum(x * y for x, y in zip(a, _cross(b, c))) / 6
-    denominator = sum(sum(v * v for v in _scale(edge, scale)) for edge in edges)
-    q = min(1.0, 12 * (3 * abs(volume_scaled)) ** (2 / 3) / denominator)
-    return q, volume_scaled * scale * scale * scale, volume_scaled
-
-
-def _sub(a, b):
-    return tuple(x - y for x, y in zip(a, b))
-
-
-def _scale(vector, length):
-    return tuple(value / length for value in vector)
-
-
-def _cross(a, b):
-    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+        # Only the solver gate may narrow unsupported_ids using the measured
+        # Jacobians. Keep the reviewed candidate and its quality report intact.
+        candidate = self
+        if unsupported_ids != self.quality.unsupported_ids:
+            candidate = replace(self, quality=replace(self.quality, unsupported_ids=unsupported_ids))
+        native = MesherCandidate.to_native_mesh(candidate, dimension, length_unit=length_unit)
+        return NativeMesh(**vars(native), original_source_path=self.original_source_path)
 
 
 def _quality(nodes, cells, limits, *, straight_tet10=False):
+    if not straight_tet10:
+        return _mesher_quality(nodes, cells, limits)
+
+    # Keep Prep's scale-normalized corner metrics for prepared Tet10 solids.
+    from .tet10_geometry import assess_straight_tet10
     coordinates = {node.id: node.xyz for node in nodes}
-    results, unsupported = [], []
+    other = _mesher_quality(nodes, [cell for cell in cells if cell.kind != "tetra10"],
+                            limits, straight_tet10=True)
+    remaining = iter(other.cells)
+    results = []
     for cell in cells:
-        if cell.dimension < 2:
-            continue  # Explicit geometric edge/vertex inventory, not physical cells.
-        if cell.kind is None or cell.kind in ("triangle6", "tetra10") and not straight_tet10:
-            unsupported.append(cell.id)
-            continue
-        points = [coordinates[identifier] for identifier in cell.node_ids]
         if cell.kind == "tetra10":
-            from .tet10_geometry import assess_straight_tet10
-            report = assess_straight_tet10(points)
+            report = assess_straight_tet10([coordinates[i] for i in cell.node_ids])
             results.append(CellQuality(cell.id, cell.kind, report["corner_scaled_jacobian"] or 0.,
                                        report["signed_volume"] or 0., report["problem"]))
-            continue
-        triangular = cell.kind in ("triangle3", "triangle6")
-        q, measure, normalized = triangle_quality(points[:3]) if triangular else tetrahedron_quality(points)
-        threshold = limits.minimum_triangle if triangular else limits.minimum_tetrahedron
-        problem = None
-        if not all(math.isfinite(v) for v in (q, measure, normalized)):
-            problem = "nonfinite_geometry"
-        elif abs(normalized) <= limits.relative_degeneracy:
-            problem = "degenerate"
-        elif cell.kind == "tetra4" and normalized < 0:
-            problem = "inverted"
-        elif q < threshold:
-            problem = "below_quality_limit"
-        results.append(CellQuality(cell.id, cell.kind, q, measure, problem))
-    return QualityReport(limits, tuple(results), tuple(unsupported))
+        elif cell.dimension >= 2 and cell.kind is not None:
+            results.append(next(remaining))
+    return replace(other, cells=tuple(results))
 
 
 def _inspect_msh(path):
-    """Only the child process calls this; all MSH versions stay SDK-owned."""
+    """Read the full inventory and PR-03 Jacobian evidence in one SDK session."""
     import gmsh
     gmsh.initialize(interruptible=False)
     try:
@@ -682,23 +450,6 @@ def _validate_mesher_v3_native_mesh(native_mesh: NativeMesh) -> NativeMesh:
             if any(n in slave_set for n in elem_nodes[eid]):
                 raise PrepError("invalid_native_mesh", "Mesher V3 tie surface cannot tie a brick node to its own element.")
     return native_mesh
-
-
-def _cells(block, owner, node_ids):
-    dimension = block["dimension"]
-    if type(dimension) is not int or dimension not in (0, 1, 2, 3):
-        raise PrepError("invalid_candidate", "Unsupported element dimension.")
-    typ = _positive(block["element_type"], "Gmsh element type")
-    count = _positive(block["nodes_per_element"], "Nodes per element")
-    order = block["order"]
-    if type(order) is not int or order < 0 or len(block["ids"]) != len(block["connectivity"]):
-        raise PrepError("invalid_candidate", "Malformed element block.")
-    for identifier, connectivity in zip(block["ids"], block["connectivity"]):
-        _positive(identifier, "Element ID")
-        conn = tuple(_positive(value, "Node reference") for value in connectivity)
-        if len(conn) != count or len(set(conn)) != count or not set(conn) <= node_ids:
-            raise PrepError("invalid_candidate", "Missing, duplicate or invalid element node references.", {"element_id": identifier})
-        yield MeshCell(identifier, dimension, typ, str(block["element_name"]), order, conn, owner)
 
 
 if __name__ == "__main__":

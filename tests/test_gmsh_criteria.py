@@ -112,6 +112,8 @@ def test_reserved_unimplemented_criteria_cannot_be_ignored_by_surface_dispatch(c
 
 
 def _fake_worker_context(monkeypatch, *, known_unit="mm"):
+    from caelab_mesher.adapters import gmsh_worker as cad_worker
+
     values, events, field_calls = {}, [], []
     def set_number(key, value): values[key] = value; events.append(("set", key, value))
     def get_number(key): events.append(("get", key)); return values[key]
@@ -138,10 +140,10 @@ def _fake_worker_context(monkeypatch, *, known_unit="mm"):
             occ=SimpleNamespace(synchronize=lambda: None, getMass=lambda dim, tag: .5 if dim == 2 else 1/6,
                                 getCenterOfMass=lambda *args: [1/3, 1/3, 0.])))
     monkeypatch.setitem(sys.modules, "gmsh", fake)
-    monkeypatch.setattr(worker, "_prepare_interfaces", lambda *args: ({"operation": "none"}, {}))
-    monkeypatch.setattr(worker, "_identity", lambda *args: (
+    monkeypatch.setattr(cad_worker, "_prepare_interfaces", lambda *args: ({"operation": "none"}, {}))
+    monkeypatch.setattr(cad_worker, "_identity", lambda *args: (
         "00000000-0000-4000-8000-000000000010", 1, known_unit, {(2, 1): ENTITY, (3, 1): "00000000-0000-4000-8000-000000000002"}))
-    monkeypatch.setattr(worker, "_check_mesh_interfaces", lambda *args: [])
+    monkeypatch.setattr(cad_worker, "_check_mesh_interfaces", lambda *args: [])
     requests = []
     def actual_worker(self, request, *args): requests.append(request); return worker.generate(request)
     monkeypatch.setattr(backend.GmshBackend, "_run", actual_worker)

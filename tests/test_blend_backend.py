@@ -221,7 +221,7 @@ def test_inspection_default_omits_flag_policy_and_evidence_and_opt_in_records_po
 
 def test_shared_support_queries_are_cached_once_per_job(monkeypatch):
     """Cache-only fake: shape and plan validation are exercised separately above."""
-    from caelab_prep.adapters import gmsh_geometry
+    from caelab_mesher.adapters import gmsh_geometry
     faces=[{"uuid":identity,"geometry_type":"Cylinder" if identity.startswith("strip") else "Plane"}
            for identity in ("strip1","strip2","shared","support1","support2")]
     def shape(face,*args):

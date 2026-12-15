@@ -9,215 +9,101 @@ The caller owns units, physical-group interpretation and document adoption.
 from __future__ import annotations
 
 import json
-import math
-from pathlib import Path
-import shlex
 import sys
 
-
-# Gmsh's documented element numbers. Unsupported physical families are retained
-# for the candidate's complete inventory and rejected by the admission layer.
-_TYPES = {
-    1: (1, 1, 2, "Line 2"), 2: (2, 1, 3, "Triangle 3"),
-    3: (2, 1, 4, "Quadrilateral 4"), 4: (3, 1, 4, "Tetrahedron 4"),
-    5: (3, 1, 8, "Hexahedron 8"), 6: (3, 1, 6, "Prism 6"),
-    7: (3, 1, 5, "Pyramid 5"), 8: (1, 2, 3, "Line 3"),
-    9: (2, 2, 6, "Triangle 6"), 10: (2, 2, 9, "Quadrilateral 9"),
-    11: (3, 2, 10, "Tetrahedron 10"), 12: (3, 2, 27, "Hexahedron 27"),
-    13: (3, 2, 18, "Prism 18"), 14: (3, 2, 14, "Pyramid 14"),
-    15: (0, 0, 1, "Point"), 16: (2, 2, 8, "Quadrilateral 8"),
-    17: (3, 2, 20, "Hexahedron 20"), 18: (3, 2, 15, "Prism 15"),
-    19: (3, 2, 13, "Pyramid 13"),
-}
+from caelab_mesher.adapters import msh_worker as msh
+from caelab_mesher.adapters.msh_worker import ELEMENT_TYPES, MshFormatError
 
 
-def _integer(value, *, minimum=0):
-    number = int(value)
-    if not value.lstrip("+").isdigit() or number < minimum:
-        raise ValueError(f"Invalid integer {value!r}")
-    return number
-
-
-def _real(value):
-    number = float(value)
-    if not math.isfinite(number):
-        raise ValueError("MSH coordinates must be finite")
-    return number
-
-
-class _Tokens:
-    def __init__(self, lines):
-        self.tokens = iter(" ".join(lines).split())
-
-    def take(self, cast=str):
-        try:
-            return cast(next(self.tokens))
-        except StopIteration:
-            raise ValueError("Truncated MSH section") from None
-
-    def end(self):
-        if next(self.tokens, None) is not None:
-            raise ValueError("Unexpected trailing MSH values")
-
-
-def _sections(path):
-    raw = Path(path).read_bytes()
-    try:
-        lines = raw.decode("utf-8-sig").splitlines()
-    except UnicodeDecodeError:
-        raise ValueError("Only UTF-8/ASCII MSH 2.2 and 4.1 text files are supported; binary is unsupported") from None
-    result, current, values = {}, None, []
-    allowed = {"MeshFormat", "PhysicalNames", "Entities", "Nodes", "Elements", "Comments"}
-    for line in lines:
-        line = line.strip()
-        if not line:
-            continue
-        if current is None:
-            if not line.startswith("$") or line.startswith("$End"):
-                raise ValueError("Expected an MSH section header")
-            current = line[1:]
-            if current not in allowed:
-                raise ValueError(f"Unsupported MSH section ${current}; no data was imported")
-            if current in result and current != "Comments":
-                raise ValueError(f"Duplicate MSH section ${current}")
-            values = []
-        elif line == "$End" + current:
-            result[current] = values
-            current = None
-        elif line.startswith("$") and current != "Comments":
-            raise ValueError(f"Missing $End{current}")
-        else:
-            values.append(line)
-    if current is not None:
-        raise ValueError(f"Missing $End{current}")
-    if not {"MeshFormat", "Nodes", "Elements"} <= result.keys():
-        raise ValueError("MSH requires MeshFormat, Nodes and Elements sections")
-    return result
+def _check_source_profile(sections, version):
+    # Partition tags and parametric coordinates would disappear from the
+    # neutral reader's result. Reject them before adopting its projection.
+    if version == "2.2":
+        elements = msh._Section("Elements", sections["Elements"])
+        for _ in range(int(elements.take())):
+            _, typ, count = map(int, elements.take(3))
+            if not 0 <= count <= 2:
+                raise MshFormatError("Partitioned or additional MSH 2.2 element tags are unsupported")
+            if typ not in ELEMENT_TYPES:
+                raise MshFormatError(f"Unsupported element type {typ}")
+            if any(int(tag) < 0 for tag in elements.take(count)):
+                raise MshFormatError("Invalid physical or elementary tag")
+            elements.take(ELEMENT_TYPES[typ][3])
+    else:
+        nodes = msh._Section("Nodes", sections["Nodes"])
+        blocks, _, _, _ = nodes.take(4)
+        for _ in range(int(blocks)):
+            _, tag, parametric, count = map(int, nodes.take(4))
+            if tag < 1 or parametric or count < 0:
+                raise MshFormatError("Invalid node entity or unsupported parametric node coordinates")
+            nodes.take(4 * count)
 
 
 def read_msh(path):
-    """Preflight every source record; this function alone does not admit a mesh."""
-    sections = _sections(path)
-    header = " ".join(sections["MeshFormat"]).split()
-    if len(header) != 3 or header[0] not in ("2.2", "4.1") or header[1:] != ["0", "8"]:
-        raise ValueError("Supported format: Gmsh MSH 2.2 or 4.1 ASCII (file-type 0, data-size 8)")
-    version = header[0]
-    names = {}
-    if "PhysicalNames" in sections:
-        lines = sections["PhysicalNames"]
-        count = _integer(lines[0]) if lines else -1
-        if len(lines) != count + 1:
-            raise ValueError("PhysicalNames count mismatch")
-        for line in lines[1:]:
-            values = shlex.split(line)
-            if len(values) != 3:
-                raise ValueError("Malformed physical name")
-            dim, tag = _integer(values[0]), _integer(values[1], minimum=1)
-            if dim > 3 or (dim, tag) in names or not values[2].strip() or any(ord(c) < 32 for c in values[2]):
-                raise ValueError("Duplicate or invalid physical group")
-            names[(dim, tag)] = values[2]
-    entities = {}
-    if "Entities" in sections:
-        if version != "4.1":
-            raise ValueError("Entities is supported only in MSH 4.1")
-        stream = _Tokens(sections["Entities"])
-        counts = [stream.take(_integer) for _ in range(4)]
-        for dim, count in enumerate(counts):
-            for _ in range(count):
-                tag = stream.take(lambda x: _integer(x, minimum=1))
-                for _ in range(3 if dim == 0 else 6): stream.take(_real)
-                physical = [stream.take(lambda x: _integer(x, minimum=1)) for _ in range(stream.take(_integer))]
-                if (dim, tag) in entities or len(physical) != len(set(physical)):
-                    raise ValueError("Duplicate entity or physical group membership")
-                boundary = [stream.take(int) for _ in range(stream.take(_integer))] if dim else []
-                entities[(dim, tag)] = {"dimension": dim, "tag": tag, "physical_tags": physical, "boundary_tags": boundary}
-        stream.end()
-        for (dim, _), entity in entities.items():
-            if any(tag == 0 or (dim - 1, abs(tag)) not in entities for tag in entity["boundary_tags"]):
-                raise ValueError("Entity boundary references an absent lower-dimensional entity")
-    node_ids, coordinates, node_entities = [], [], {}
-    stream = _Tokens(sections["Nodes"])
+    """Use the mesher reader, preserving Prep's strict source inventory."""
+    sections = {}
+    for name, lines in msh._sections(path):
+        if name not in {"MeshFormat", "PhysicalNames", "Entities", "Nodes", "Elements", "Comments"}:
+            raise MshFormatError(f"Unsupported MSH section ${name}; no data was imported")
+        if name in sections and name != "Comments":
+            raise MshFormatError(f"Duplicate MSH section ${name}")
+        sections[name] = lines
+    if not {"MeshFormat", "Nodes", "Elements"} <= sections.keys():
+        raise MshFormatError("MSH requires MeshFormat, Nodes and Elements sections")
+    version = msh._mesh_format(msh._Section("MeshFormat", sections["MeshFormat"]))
+    _check_source_profile(sections, version)
+    # Use the same captured sections for parsing and admission.
+    entities = []
+    nodes = msh._Section("Nodes", sections["Nodes"])
+    elements = msh._Section("Elements", sections["Elements"])
     if version == "2.2":
-        count = stream.take(_integer)
-        for _ in range(count):
-            node_ids.append(stream.take(lambda x: _integer(x, minimum=1)))
-            coordinates.append([stream.take(_real) for _ in range(3)])
+        if "Entities" in sections:
+            raise MshFormatError("Entities is supported only in MSH 4.1")
+        points, _ = msh._nodes_v2(nodes)
+        owners = {}
+        blocks = msh._elements_v2(elements)
     else:
-        block_count, count, minimum, maximum = [stream.take(_integer) for _ in range(4)]
-        for _ in range(block_count):
-            dim, tag, parametric, size = [stream.take(_integer) for _ in range(4)]
-            if dim > 3 or tag < 1 or parametric != 0:
-                raise ValueError("Invalid node entity or unsupported parametric node coordinates")
-            if "Entities" in sections and (dim, tag) not in entities:
-                raise ValueError("Node block references an absent entity")
-            identifiers = [stream.take(lambda x: _integer(x, minimum=1)) for _ in range(size)]
-            node_ids.extend(identifiers)
-            for identifier in identifiers:
-                node_entities[identifier] = (dim, tag)
-                coordinates.append([stream.take(_real) for _ in range(3)])
-        if len(node_ids) != count or not node_ids or (min(node_ids), max(node_ids)) != (minimum, maximum):
-            raise ValueError("Node count or tag range mismatch")
-    stream.end()
-    if not node_ids or len(node_ids) != len(set(node_ids)):
-        raise ValueError("Empty mesh or duplicate node IDs")
-    valid_nodes = set(node_ids)
-    blocks = {}
-    element_ids = set()
+        if "Entities" in sections:
+            entities = msh._entities(msh._Section("Entities", sections["Entities"]))
+        physical = {(e["dimension"], e["tag"]): e["physical_tags"] for e in entities}
+        for (_, tag), memberships in physical.items():
+            if tag < 1 or len(set(memberships)) != len(memberships):
+                raise MshFormatError("Invalid entity or duplicate physical group membership")
+        for entity in entities:
+            if any((entity["dimension"] - 1, abs(tag)) not in physical for tag in entity["boundary_tags"]):
+                raise MshFormatError("Entity boundary references an absent lower-dimensional entity")
+        points, owners = msh._nodes(nodes)
+        blocks = msh._elements(elements, physical)
+        if "Entities" in sections and any(tuple(owner) not in physical for owner in owners.values()):
+            raise MshFormatError("Node block references an absent entity")
+        if any(b["entity_tag"] < 1 or "Entities" in sections and
+               (b["dimension"], b["entity_tag"]) not in physical for b in blocks):
+            raise MshFormatError("Element block references an invalid or absent entity")
 
-    def add(identifier, typ, conn, dim=None, tag=0, physical=()):
-        if typ not in _TYPES:
-            raise ValueError(f"Unsupported element type {typ}; the entire input is rejected")
-        actual_dim, order, arity, name = _TYPES[typ]
-        if dim is not None and dim != actual_dim:
-            raise ValueError("Element dimension disagrees with its type")
-        if identifier in element_ids or identifier < 1 or len(conn) != arity or len(set(conn)) != arity or not set(conn) <= valid_nodes:
-            raise ValueError(f"Duplicate ID, invalid connectivity or missing node in element {identifier}")
-        element_ids.add(identifier)
-        key = (actual_dim, tag, typ, tuple(sorted(physical)))
-        block = blocks.setdefault(key, {"dimension": actual_dim, "entity_tag": tag, "element_type": typ,
-            "element_name": name, "order": order, "nodes_per_element": arity, "physical_tags": list(key[-1]),
-            "ids": [], "connectivity": []})
-        block["ids"].append(identifier); block["connectivity"].append(conn)
+    valid_nodes = set(points["ids"])
+    if not valid_nodes or not any(block["ids"] for block in blocks):
+        raise MshFormatError("MSH requires nodes and elements")
+    for block in blocks:
+        block["physical_tags"].sort()
+        width = ELEMENT_TYPES[block["element_type"]][3]
+        block["nodes_per_element"] = width
+        if block["element_type"] == 15:
+            block["order"] = 0  # Gmsh SDK reports a point as order zero.
+        if any(len(set(row)) != width or not valid_nodes.issuperset(row) for row in block["connectivity"]):
+            raise MshFormatError("Invalid connectivity or missing node in element")
 
-    stream = _Tokens(sections["Elements"])
-    if version == "2.2":
-        count = stream.take(_integer)
-        for _ in range(count):
-            identifier, typ, tags_count = [stream.take(_integer) for _ in range(3)]
-            tags = [stream.take(_integer) for _ in range(tags_count)]
-            if tags_count > 2:
-                raise ValueError("Partitioned or additional MSH 2.2 element tags are unsupported")
-            if typ not in _TYPES:
-                raise ValueError(f"Unsupported element type {typ}; the entire input is rejected")
-            conn = [stream.take(lambda x: _integer(x, minimum=1)) for _ in range(_TYPES[typ][2])]
-            add(identifier, typ, conn, tag=tags[1] if len(tags) > 1 else 0, physical=tags[:1] if tags and tags[0] else ())
-    else:
-        block_count, count, minimum, maximum = [stream.take(_integer) for _ in range(4)]
-        for _ in range(block_count):
-            dim, tag, typ, size = [stream.take(_integer) for _ in range(4)]
-            if dim > 3 or tag < 1 or "Entities" in sections and (dim, tag) not in entities:
-                raise ValueError("Element block references an invalid or absent entity")
-            if typ not in _TYPES:
-                raise ValueError(f"Unsupported element type {typ}; the entire input is rejected")
-            physical = entities.get((dim, tag), {}).get("physical_tags", ())
-            for _ in range(size):
-                identifier = stream.take(lambda x: _integer(x, minimum=1))
-                conn = [stream.take(lambda x: _integer(x, minimum=1)) for _ in range(_TYPES[typ][2])]
-                add(identifier, typ, conn, dim, tag, physical)
-        if len(element_ids) != count or not element_ids or (min(element_ids), max(element_ids)) != (minimum, maximum):
-            raise ValueError("Element count or tag range mismatch")
-    stream.end()
-    if not element_ids:
-        raise ValueError("MSH contains no elements")
-    # Retain explicitly declared groups even if empty; admission reports them
-    # instead of quietly dropping a requested set.
-    group_keys = set(names) | {(block["dimension"], tag) for block in blocks.values() for tag in block["physical_tags"]}
-    group_keys |= {(dim, tag) for (dim, _), entity in entities.items() for tag in entity["physical_tags"]}
-    return {"format_version": version, "nodes": {"ids": node_ids, "coordinates": coordinates},
-            "blocks": list(blocks.values()), "node_entities": {str(key): list(value) for key, value in node_entities.items()},
-            "entities": list(entities.values()), "physical_groups": [
-                {"dimension": dim, "tag": tag, "name": names.get((dim, tag), f"Physical {dim}:{tag}")}
-                for dim, tag in sorted(group_keys)]}
+    names = msh._physical_names(sections["PhysicalNames"]) if "PhysicalNames" in sections else []
+    groups = {(item["dimension"], item["tag"]): item["name"] for item in names}
+    for record in [*entities, *blocks]:
+        for tag in record["physical_tags"]:
+            dim = record["dimension"]
+            groups.setdefault((dim, tag), f"Physical {dim}:{tag}")
+    if any(dim > 3 or tag < 1 for dim, tag in groups):
+        raise MshFormatError("Invalid physical group")
+    return {"format_version": version, "nodes": points, "node_entities": owners,
+            "entities": entities, "blocks": [block for block in blocks if block["ids"]],
+            "physical_groups": [{"dimension": dim, "tag": tag, "name": name}
+                                for (dim, tag), name in sorted(groups.items())]}
 
 
 def inspect_msh(path):

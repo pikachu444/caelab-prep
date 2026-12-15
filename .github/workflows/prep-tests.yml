@@ -145,7 +145,7 @@ jobs:
       - name: Install the official server SDK and published client separately
         run: |
           python -m venv "$RUNNER_TEMP/prep-mcp-server"
-          "$RUNNER_TEMP/prep-mcp-server/bin/python" -m pip install mcp==2.3.0
+          "$RUNNER_TEMP/prep-mcp-server/bin/python" -m pip install -e . mcp==2.3.0
           python -m venv "$RUNNER_TEMP/prep-mcp-client"
           "$RUNNER_TEMP/prep-mcp-client/bin/python" -m pip install fastmcp==3.4.11
           echo "CAELAB_MCP_PYTHON=$RUNNER_TEMP/prep-mcp-server/bin/python" >> "$GITHUB_ENV"

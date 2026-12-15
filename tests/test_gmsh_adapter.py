@@ -6,6 +6,7 @@ from itertools import combinations
 import math
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import threading
@@ -101,16 +102,28 @@ def test_brep_units_remain_unknown(cad, tmp_path):
 
 def test_missing_sdk_is_structured_error(cad, tmp_path, monkeypatch):
     import caelab_prep.adapters.gmsh_backend as module
-    monkeypatch.setenv("PYTHONPATH", str(Path(module.__file__).resolve().parents[2]))
-    # Run the actual worker without installed site packages, independently of
-    # whether the developer normally has the optional Gmsh SDK installed.
+    import caelab_mesher
+    # A wheel's parent is site-packages, which also exposes the SDK under -S.
+    isolated_root = tmp_path / "isolated"
+    isolated_root.mkdir()
+    package = Path(caelab_mesher.__file__).resolve().parent
+    target = isolated_root / "caelab_mesher"
+    try:
+        target.symlink_to(package, target_is_directory=True)
+    except OSError:
+        shutil.copytree(package, target, ignore=shutil.ignore_patterns("__pycache__"))
+
     real_popen = subprocess.Popen
+
     def isolated_python(command, *args, **kwargs):
+        # Replace the worker path after the backend has prepended its own root.
+        kwargs["env"]["PYTHONPATH"] = str(isolated_root)
         return real_popen([command[0], "-S", *command[1:]], *args, **kwargs)
     monkeypatch.setattr(module.subprocess, "Popen", isolated_python)
     with pytest.raises(DependencyError) as error:
         GmshBackend().generate(cad, tmp_path / "assets", 1.8)
     assert error.value.code == "dependency_error"
+    assert error.value.details["worker_details"]["diagnostic"] == "No module named 'gmsh'"
 
 
 def test_real_worker_timeout_is_reaped(cad, tmp_path):

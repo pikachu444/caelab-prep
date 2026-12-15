@@ -285,7 +285,7 @@ def test_default_omits_conical_keys_and_explicit_true_retains_raw_only_policy(so
 
 def test_conical_shared_support_has_one_plan_and_one_query_pair_per_job(monkeypatch):
     """Cache-only fake; conical geometry and membership are tested independently."""
-    from caelab_prep.adapters import gmsh_geometry
+    from caelab_mesher.adapters import gmsh_geometry
     faces=[{'uuid':identity,'geometry_type':'Cone' if identity.startswith('cone') else 'Plane'}
            for identity in ('cone1','cone2','shared','plane1','plane2')]
     def shape(face,*args):return {'eligible':True,'support_surface_uuids':['shared','plane'+face['uuid'][-1]]}

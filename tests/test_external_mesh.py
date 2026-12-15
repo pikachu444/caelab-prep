@@ -170,12 +170,12 @@ def test_native_adoption_one_undo_collisions_group_members_and_reopen(external_i
 
 @pytest.mark.parametrize("change,match", [
     (lambda text: text.replace("2.2 0 8", "2.2 1 8"), "ASCII"),
-    (lambda text: text.replace("2.2 0 8", "4.0 0 8"), "Supported format"),
-    (lambda text: text.replace("31 1 0 0", "11 1 0 0"), "duplicate node"),
-    (lambda text: text.replace("901 2 2", "501 2 2"), "Duplicate ID"),
+    (lambda text: text.replace("2.2 0 8", "4.0 0 8"), "supported"),
+    (lambda text: text.replace("31 1 0 0", "11 1 0 0"), "Repeated node ID"),
+    (lambda text: text.replace("901 2 2", "501 2 2"), "Repeated element ID"),
     (lambda text: text.replace("11 31 51", "11 31 999"), "missing node"),
     (lambda text: text.replace("31 1 0 0", "31 nan 0 0"), "finite"),
-    (lambda text: text.replace("$EndElements", ""), "Missing"),
+    (lambda text: text.replace("$EndElements", ""), "Unterminated"),
     (lambda text: text + "$Periodic\n0\n$EndPeriodic\n", "Unsupported MSH section"),
     (lambda text: text + "$NodeData\n0\n$EndNodeData\n", "Unsupported MSH section"),
     (lambda text: text.replace('2 22 "Right sheet"', '2 11 "Right sheet"'), "physical group"),

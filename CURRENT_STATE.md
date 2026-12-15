@@ -1,5 +1,14 @@
 # 현재 구현과 남은 작업
 
+## Stage 3B (`[CONS-03B]` [#105](https://github.com/pikachu444/caelab-prep/issues/105)) 메셔 패키지 연동 완료 — 2026-12-15
+
+- `caelab-mesher`를 [`738633a`](https://github.com/pikachu444/caelab-mesher/commit/738633a3f2d9c9ae087bc1c435bc8152d115e5ec)에 고정했습니다. Gmsh CAD 생성·검사, 형상 판정, 품질 계산, MSH 2.2/4.1 파싱, 하이브리드 단일 솔리드·조립체 생성과 공용 후보 자료형은 이 패키지를 사용합니다. 기존 환경은 `python -m pip install -e ".[gui,cad]"`로 갱신합니다.
+- Prep은 MSH 원본과 SDK의 전체 목록 대조, 폐곡면 입력 제한과 경계 고정 평활화, PR-02 시작 오류 안내, PR-03 Jacobian 검사, V3.0 타이·솔버 적합성·채택·Undo를 유지합니다. 고정 버전에 없는 구조화 형상·메시·작업자 3개 모듈과 1 MiB 레시피 제한도 Prep에 남습니다. N01–N26의 인수 범위는 그대로입니다.
+- Windows Python 3.13.5, Gmsh 4.15.2, Qt offscreen에서 실제 STEP/BREP → MSH·보고서 생성, 조립체 공유면, 메시 채택과 문서 재열기를 확인했습니다. 실제 표면 작업자는 선 요소가 섞인 입력을 거부했고 정상 TRI3 경계의 절점 좌표를 유지했습니다. 원격 CI와 외부 솔버 실행은 이번 확인 범위에 포함하지 않았습니다.
+- 고정 커밋에서 빌드한 wheel로 주요 12개 시험 파일 379건, 같은 커밋의 소스로 추가 회귀 시험 591건이 통과했습니다. 실패·건너뜀은 모두 0건입니다. 조립체 검사는 `test_mesher_complex_3d_benchmarks.py`, MSH 원본·SDK 대조는 `test_external_mesh_sdk.py`에 있습니다.
+
+## 실행 순서
+
 실행 순서는 [단계 계획 앞부분](docs/execution-stages.md#execution-order)을 따릅니다. 첫 코드는 D03 표시 갱신이며 D23/D38의 기존 과업 확인, D24/D25 성능·편집 확대, D26–D31 메시·8제품 후속, D19 재료 적용, D33/D34/D36 실제 환경·전체 인수까지 이어갑니다. 이 문서의 N01–N26 상태와 7/16/3 분류는 유지합니다.
 
 ## Stage 5 (`[CONS-05]` #103) 공유 코어 감사 — Batch 1 & 2 완료 — 2026-12-15

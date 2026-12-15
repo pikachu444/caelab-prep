@@ -99,7 +99,7 @@ def test_actual_sdk_duplicate_id_normalization_is_stopped_before_admission(tmp_p
     sdk = mesh_candidates._inspect_msh(path)
     assert sum(len(block["ids"]) for block in sdk["element_blocks"]) == 3
     assert {group["name"] for group in sdk["physical_groups"]} == {"Anchor", "Supported edge", "Right sheet"}
-    with pytest.raises(ValueError, match="Duplicate ID"): inspect_msh(path)
+    with pytest.raises(ValueError, match="Repeated element ID"): inspect_msh(path)
 
 
 def test_sdk_written_41_is_compared_to_file_ids_not_prewrite_memory(tmp_path):
