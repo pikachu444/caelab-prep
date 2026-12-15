@@ -1,4 +1,4 @@
-"""Small immutable generation inputs, separate from native source archives."""
+"""Immutable generation inputs, separate from native source archives."""
 from hashlib import sha256
 from pathlib import Path
 from types import MappingProxyType
@@ -7,7 +7,7 @@ import json
 
 from ..cae_core import PrepError
 from .projection import readonly, mutable
-from .structured_geometry import MAX_RECIPE_BYTES, validate_recipe
+from .structured_geometry import validate_recipe
 from .structured_mesh import _loads_json, validate_recipe_edit
 
 
@@ -34,8 +34,8 @@ class StructuredRecipeArchive:
                 if not isinstance(item["original_path"], str) or not item["original_path"].strip() or "\0" in item["original_path"]:
                     raise ValueError("Invalid original recipe path")
                 raw = files.get(role)
-                if not isinstance(raw, bytes) or len(raw) > MAX_RECIPE_BYTES or sha256(raw).hexdigest() != item["sha256"]:
-                    raise ValueError("Recipe bytes do not match the bounded recorded digest")
+                if not isinstance(raw, bytes) or sha256(raw).hexdigest() != item["sha256"]:
+                    raise ValueError("Recipe bytes do not match the recorded digest")
                 spec = _loads_json(raw.decode("utf-8"))
                 validate_recipe(spec)
                 if spec["mode"] not in ("quad", "hex"):
@@ -58,8 +58,8 @@ class StructuredRecipeArchive:
         records, files = [], {}
         for asset in native.assets:
             if asset.kind not in ("recipe", "source_recipe"): continue
-            with Path(asset.path).open("rb") as stream: raw = stream.read(MAX_RECIPE_BYTES + 1)
-            if len(raw) > MAX_RECIPE_BYTES or sha256(raw).hexdigest() != asset.sha256:
+            raw = Path(asset.path).read_bytes()
+            if sha256(raw).hexdigest() != asset.sha256:
                 raise PrepError("candidate_changed", "A recipe changed after candidate validation.")
             records.append({"role": asset.kind, "original_path": asset.path, "sha256": asset.sha256})
             files[asset.kind] = raw

@@ -1,13 +1,65 @@
 """Review independent RAD sources and explicit shared nodes before one commit."""
 from __future__ import annotations
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QThreadPool, Qt, Signal
+import threading
+
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QThreadPool, QTimer, Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
     QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton,
     QScrollArea, QTableView, QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
 
 from ..cae_core import PrepError
 from .shell import FileTask
+
+
+class _ReviewReadTask(FileTask):
+    """Keep a read alive until both worker exit and queued delivery are known."""
+
+    def __init__(self, function):
+        super().__init__(function)
+        self.completed = threading.Event()
+        self.delivered = False
+
+    def run(self):
+        try:
+            super().run()
+        finally:
+            self.completed.set()
+
+
+class _ReadReviewDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._job_reaper = QTimer(self)
+        self._job_reaper.setInterval(1)
+        self._job_reaper.timeout.connect(self._reap_reads)
+
+    def _settle_read(self):
+        job, self._task = self._task, None
+        if job is not None:
+            job.delivered = True
+        self._reap_reads()
+
+    def _reap_reads(self):
+        self._jobs[:] = [job for job in self._jobs
+                         if not (job.delivered and job.completed.is_set())]
+        if any(job.delivered for job in self._jobs):
+            self._job_reaper.start()
+        else:
+            self._job_reaper.stop()
+
+    def _begin_close(self):
+        self._closing = True
+        self._plan = None
+        self._release_subscription()
+
+    def done(self, result):
+        self._begin_close()
+        super().done(result)
+
+    def closeEvent(self, event):
+        self._begin_close()
+        super().closeEvent(event)
 
 
 _INSTANCE_RESOURCE_PROMPT = "Select a reference to inspect its linked resources."
@@ -81,7 +133,7 @@ def _table(model, name):
     return table
 
 
-class SourceModelsDialog(QDialog):
+class SourceModelsDialog(_ReadReviewDialog):
     """The host supplies current draft/busy guards and refreshes on ``imported``.
 
     Planning reads and snapshots files on the existing file worker. Closing this
@@ -429,6 +481,8 @@ class SourceModelsDialog(QDialog):
             return False
 
     def _guard(self):
+        if self._closing:
+            raise PrepError("review_closed", "Open a new source review before applying changes.")
         if self.has_draft():
             raise PrepError("draft_pending", "Finish or discard the open model's draft before changing source models or references.")
         if self.is_busy():
@@ -563,7 +617,7 @@ class SourceModelsDialog(QDialog):
             self._invalidate()
             shared = {key: dict(value) for key, value in self._shared.items()}
             self._task_generation = self._generation
-            self._task = FileTask(lambda: self.session.plan_import_source(path, shared_node_map=shared))
+            self._task = _ReviewReadTask(lambda: self.session.plan_import_source(path, shared_node_map=shared))
             self._jobs.append(self._task)
             self._task.signals.complete.connect(self._planned)
             self._task.signals.failed.connect(self._planning_failed)
@@ -584,9 +638,8 @@ class SourceModelsDialog(QDialog):
         self._sync_instance_actions()
 
     def _planned(self, plan):
-        self._task = None
+        self._settle_read()
         if self._closing:
-            self._release_subscription()
             return
         self._set_planning(False)
         if self._task_generation != self._generation:
@@ -609,9 +662,9 @@ class SourceModelsDialog(QDialog):
         self._sync_apply()
 
     def _planning_failed(self, error):
-        self._task = None
+        self._settle_read()
         if self._closing:
-            self._release_subscription()
+            pass
         else:
             self._set_planning(False)
             self._invalidate()
@@ -684,8 +737,8 @@ class SourceModelsDialog(QDialog):
         self._sync_apply()
         self._instance_review = self._instance_selected_review = None
         self._sync_instance_actions()
-        # Planning uses a separate session snapshot. The host may delete this
-        # closed dialog while the read finishes; Qt disconnects its callbacks.
+        # Stop observing immediately on close. Owned reads are drained before
+        # normal dialog disposal, and their results cannot commit a plan.
         self._release_subscription()
 
 
@@ -716,7 +769,7 @@ class _ReconnectModel(_TableModel):
         return "Explicit link" if identifier in self.mapping else "Needs current target"
 
 
-class PreparedMeshDialog(QDialog):
+class PreparedMeshDialog(_ReadReviewDialog):
     """Review a prepared mesh replacement, then explicitly reconnect stale groups.
 
     ``changed`` reports one completed document command. The host supplies draft
@@ -962,7 +1015,7 @@ class PreparedMeshDialog(QDialog):
                 raise PrepError("invalid_mesh_replacement", "Choose an existing INCLUDE and its prepared mesh file.")
             self._replacement_changed()
             self._task_generation = self._generation
-            self._task = FileTask(lambda: self.session.plan_mesh_replacement(resource, path))
+            self._task = _ReviewReadTask(lambda: self.session.plan_mesh_replacement(resource, path))
             self._jobs.append(self._task)
             self._task.signals.complete.connect(self._planned)
             self._task.signals.failed.connect(self._planning_failed)
@@ -980,9 +1033,8 @@ class PreparedMeshDialog(QDialog):
         self._sync_actions()
 
     def _planned(self, plan):
-        self._task = None
+        self._settle_read()
         if self._closing:
-            self._release_subscription()
             return
         self._set_planning(False)
         stamp = tuple(plan[key] for key in ("document_id", "revision", "document_epoch"))
@@ -1001,9 +1053,9 @@ class PreparedMeshDialog(QDialog):
         self._sync_actions()
 
     def _planning_failed(self, error):
-        self._task = None
+        self._settle_read()
         if self._closing:
-            self._release_subscription()
+            pass
         else:
             self._set_planning(False)
             self._replacement_changed()
