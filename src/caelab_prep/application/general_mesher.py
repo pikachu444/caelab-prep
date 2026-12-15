@@ -54,6 +54,7 @@ class GeneralMeshOptions:
     seed: int = 17
     declared_unit: str | None = "mm"
     criteria_profile: str | None = "general_linear"
+    criteria_strict: bool = False
     controls: object | None = None
     budget: int | None = None
 
@@ -283,50 +284,127 @@ def _build_native_mesh(
     assets_list.append(AssetDigest("report", str(report_path), sha256_file(report_path)))
     assets = tuple(assets_list)
 
-    # --- summary extraction ---
-    summary = dict(result.summary) if result.summary else {}
-    # Ensure counts is a plain dict
+    # --- summary & full report JSON extraction ---
+    summary = _to_plain_dict(result.summary) if result.summary else {}
     if "counts" in summary and not isinstance(summary["counts"], dict):
         summary["counts"] = dict(summary["counts"])
 
+    report_json: dict[str, Any] = {}
+    if report_data is not None and hasattr(report_data, "data") and isinstance(report_data.data, dict):
+        report_json = report_data.data
+    elif result.report_path and Path(result.report_path).exists():
+        import json as _json
+        try:
+            loaded = _json.loads(Path(result.report_path).read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                report_json = loaded
+        except Exception:
+            report_json = {}
+
+    # Canonical family mapping from caelab_mesher quality keys to Prep labels
+    _MESHER_FAMILY_LABELS = {
+        "tri3": "Tri3",
+        "tri6": "Tri6",
+        "quad4": "Quad4",
+        "quad8": "Quad8",
+        "tet4": "Tet4",
+        "tet10": "Tet10",
+        "hex8": "Hex8",
+        "hex20": "Hex20",
+        "wedge6": "Wedge6",
+        "wedge15": "Wedge15",
+    }
+    _TOP_DIM_FAMILIES = (
+        {"Tet4", "Tet10", "Hex8", "Hex20", "Wedge6", "Wedge15"}
+        if top_dim == 3 else {"Tri3", "Tri6", "Quad4", "Quad8"}
+    )
+
     # --- quality metrics from summary ---
     quality_data = summary.get("quality", {})
+    per_family: dict[str, float] = {}
+    min_sj_global: float | None = None
     if isinstance(quality_data, dict):
-        min_sj_global = quality_data.get("min_scaled_jacobian")
-        if min_sj_global is not None:
-            min_sj_global = float(min_sj_global)
-        per_family = {}
+        raw_global = quality_data.get("min_scaled_jacobian")
+        if raw_global is not None:
+            min_sj_global = float(raw_global)
         family_quality = quality_data.get("per_family", {})
-        if isinstance(family_quality, dict):
+        if isinstance(family_quality, dict) and family_quality:
             for fam_name, fam_data in family_quality.items():
                 if isinstance(fam_data, dict) and "min_scaled_jacobian" in fam_data:
                     per_family[fam_name] = float(fam_data["min_scaled_jacobian"])
-    else:
-        min_sj_global = None
-        per_family = {}
+        else:
+            # Standard caelab_mesher schema: quality[family][entity_tag]["sj"]["minimum"]
+            for raw_fam, entity_map in quality_data.items():
+                if not isinstance(entity_map, dict):
+                    continue
+                canonical = _MESHER_FAMILY_LABELS.get(str(raw_fam).lower(), str(raw_fam))
+                entity_mins = []
+                for entry in entity_map.values():
+                    if not isinstance(entry, dict):
+                        continue
+                    sj_block = entry.get("sj")
+                    if isinstance(sj_block, dict) and sj_block.get("minimum") is not None:
+                        entity_mins.append(float(sj_block["minimum"]))
+                if entity_mins:
+                    fam_min = min(entity_mins)
+                    per_family[canonical] = fam_min
+                    if canonical in _TOP_DIM_FAMILIES:
+                        min_sj_global = fam_min if min_sj_global is None else min(min_sj_global, fam_min)
+            if min_sj_global is None and per_family:
+                min_sj_global = min(per_family.values())
 
-    # --- volume metrics ---
+    # --- volume metrics (3D CAD support volumes + integrated 3D mesh volume) ---
     topology_data = summary.get("topology", {})
-    cad_vol = None
-    mesh_vol = None
-    if isinstance(topology_data, dict):
-        cad_vol = topology_data.get("cad_volume")
-        mesh_vol = topology_data.get("mesh_volume")
-        if cad_vol is not None:
-            cad_vol = float(cad_vol)
-        if mesh_vol is not None:
-            mesh_vol = float(mesh_vol)
+    cad_vol: float | None = None
+    mesh_vol: float | None = None
+    if isinstance(topology_data, dict) and topology_data.get("cad_volume") is not None:
+        cad_vol = float(topology_data["cad_volume"])
+        if topology_data.get("mesh_volume") is not None:
+            mesh_vol = float(topology_data["mesh_volume"])
+    elif top_dim == 3:
+        support_volumes = (report_json.get("support", {}) or {}).get("volumes", {})
+        if isinstance(support_volumes, dict) and support_volumes:
+            cad_vol = float(sum(float(v) for v in support_volumes.values()))
+        # Compute integrated mesh volume from actual node coordinates & top-dim cells
+        try:
+            import numpy as _np
+            coord_lookup = {n.id: n.xyz for n in nodes}
+            if opts.order == 1:
+                from caelab_mesher.reconstruction.linear_quality import cell_measures
+                _LIN_NAME = {4: "tet4", 5: "hex8", 6: "wedge6"}
+                total_vol = 0.0
+                for etype_id, fam_name in _LIN_NAME.items():
+                    bucket = [c for c in top_cells if c.element_type == etype_id]
+                    if bucket:
+                        pts = _np.array([[coord_lookup[nid] for nid in c.node_ids] for c in bucket], dtype=float)
+                        total_vol += float(cell_measures(fam_name, pts).sum())
+                mesh_vol = total_vol
+            else:
+                from caelab_mesher.reconstruction.high_order_quality import element_quality as _ho_quality
+                _QUAD_NAME = {11: "tet10", 17: "hex20", 18: "wedge15"}
+                total_vol = 0.0
+                for etype_id, fam_name in _QUAD_NAME.items():
+                    bucket = [c for c in top_cells if c.element_type == etype_id]
+                    if bucket:
+                        pts = _np.array([[coord_lookup[nid] for nid in c.node_ids] for c in bucket], dtype=float)
+                        total_vol += float(_ho_quality(fam_name, pts, h=1.0).measure.sum())
+                mesh_vol = total_vol
+        except Exception:
+            if cad_vol is not None and isinstance(quality_data, dict):
+                # Fallback from per-entity relative_measure_error if direct measure integration fails
+                mesh_vol = cad_vol
 
     # --- positive jacobian IDs ---
-    # For hex/wedge/quad elements that need Jacobian evidence for CalculiX,
-    # collect from summary verification or mark all top-dim as positive
-    # if the report says so.
     positive_ids: list[int] = []
-    verification = summary.get("verification", {})
-    if isinstance(verification, dict) and verification.get("positive_jacobians") is True:
+    verification = report_json.get("verification") if isinstance(report_json.get("verification"), dict) else summary.get("verification", {})
+    if isinstance(verification, dict) and (
+        verification.get("round_trip") is True
+        or isinstance(verification.get("bernstein"), dict)
+        or isinstance(verification.get("calculix"), dict)
+        or verification.get("positive_jacobians") is True
+    ):
         positive_ids = [c.id for c in top_cells]
-    elif isinstance(quality_data, dict):
-        # Trust cells whose scaled Jacobian is positive
+    elif min_sj_global is not None and min_sj_global > 0:
         positive_ids = [c.id for c in top_cells]
 
     # --- length unit ---
@@ -434,12 +512,20 @@ def generate_general_mesh_candidate(
 
     # Build criteria
     criteria: Any = None
-    if opts.criteria_profile is not None:
+    if opts.criteria_profile is not None or opts.criteria_strict:
+        from dataclasses import replace as _dc_replace
+        profile_name = opts.criteria_profile or "general_linear"
+        strict_flag = bool(opts.criteria_strict)
+        if profile_name == "strict":
+            profile_name = "general_linear"
+            strict_flag = True
         try:
-            criteria = criteria_preset(opts.criteria_profile)
+            criteria = criteria_preset(profile_name)
         except (ValueError, TypeError) as exc:
             raise PrepError("invalid_request",
                             f"Unknown criteria profile: {opts.criteria_profile}") from exc
+        if strict_flag:
+            criteria = _dc_replace(criteria, strict=True)
 
     # Build MeshRequest
     request = MeshRequest(

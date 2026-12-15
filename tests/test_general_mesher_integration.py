@@ -108,6 +108,11 @@ class TestLinearAndQuadraticTet:
         assert candidate.mesh_path.exists()
         assert candidate.report_path.exists()
         assert candidate.sidecar_path is None  # 4.1 has no sidecar
+        assert candidate.min_scaled_jacobian is not None and candidate.min_scaled_jacobian > 0
+        assert "Tet4" in candidate.min_family_scaled_jacobians
+        assert candidate.cad_volume == pytest.approx(1000.0, rel=1e-4)
+        assert candidate.mesh_volume == pytest.approx(1000.0, rel=0.005)
+        assert len(candidate.positive_jacobian_ids) == len(candidate.cells)
 
         native = candidate.to_native_mesh()
         assert isinstance(native, NativeMesh)
@@ -192,6 +197,8 @@ class TestQuadDominant2D:
         candidate = generate_general_mesh_candidate(step, out, opts)
 
         assert candidate.dimension == 2
+        assert candidate.min_scaled_jacobian is not None and candidate.min_scaled_jacobian > 0
+        assert any(k in candidate.min_family_scaled_jacobians for k in ("Quad4", "Tri3"))
         native = candidate.to_native_mesh()
         assert native.dimension == 2
 
@@ -218,6 +225,8 @@ class TestQuadDominant2D:
         candidate = generate_general_mesh_candidate(step, out, opts)
 
         assert candidate.dimension == 2
+        assert candidate.min_scaled_jacobian is not None and candidate.min_scaled_jacobian > 0
+        assert any(k in candidate.min_family_scaled_jacobians for k in ("Quad8", "Tri6"))
         native = candidate.to_native_mesh()
 
         kinds = {cell.kind for cell in native.elements}
@@ -244,6 +253,10 @@ class TestHexDominant3D:
         candidate = generate_general_mesh_candidate(step, out, opts)
 
         assert candidate.dimension == 3
+        assert candidate.min_scaled_jacobian is not None and candidate.min_scaled_jacobian > 0
+        assert "Hex8" in candidate.min_family_scaled_jacobians
+        assert candidate.cad_volume is not None and candidate.cad_volume > 0
+        assert candidate.mesh_volume == pytest.approx(candidate.cad_volume, rel=0.005)
         native = candidate.to_native_mesh()
 
         kinds = {cell.kind for cell in native.elements}
@@ -294,6 +307,29 @@ class TestControlsAndCriteria:
         candidate = generate_general_mesh_candidate(step, out, opts)
         # Should complete without error
         assert candidate.summary is not None
+        assert candidate.summary["criteria_evaluation"]["criteria_name"] == "general_linear"
+
+    def test_criteria_strict_and_edge_division_controls(self, tmp_path):
+        from caelab_mesher.reconstruction.mesh_controls import EdgeDivisionControl, MeshControls
+
+        step = tmp_path / "box.step"
+        _make_box_step(step)
+        opts = GeneralMeshOptions(
+            dimension=3, strategy="tet", order=1, h_max_rel=0.25,
+            criteria_profile="calculix_structural", criteria_strict=True,
+            controls=MeshControls(edge_divisions=(EdgeDivisionControl((1,), 4),)),
+            seed=42,
+        )
+        candidate = generate_general_mesh_candidate(step, tmp_path / "strict_out", opts)
+        eval_block = candidate.summary["criteria_evaluation"]
+        assert eval_block["criteria_name"] == "calculix_structural"
+        assert eval_block["off_count"] == 0
+        # Also verify "strict" string maps cleanly to strict general_linear
+        strict_shortcut = generate_general_mesh_candidate(
+            step, tmp_path / "strict_shortcut",
+            GeneralMeshOptions(dimension=3, strategy="tet", order=1, h_max_rel=0.25, criteria_profile="strict"),
+        )
+        assert strict_shortcut.summary["criteria_evaluation"]["off_count"] == 0
 
     def test_unsupported_dimension_strategy_combination(self, tmp_path):
         step = tmp_path / "plate.step"
