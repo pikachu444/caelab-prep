@@ -5,11 +5,14 @@ The local 1e-12 degeneracy guard matches the existing tri/tet admission baseline
 it is a numerical guard, not a solver criterion or a shape-quality target.
 """
 from collections import defaultdict
-from dataclasses import dataclass
 from fractions import Fraction
 from itertools import combinations
 import math
 from pathlib import Path
+
+from caelab_mesher.adapters.surface_tet import (
+    ClosedSurface, RELATIVE_DEGENERACY, SurfaceGroup, _cross, _dot, _fraction_point, _shared_only, _sub,
+)
 
 from ..adapters.msh_worker import read_msh
 from ..cae_core.errors import PrepError
@@ -21,49 +24,12 @@ MAX_TRIANGLES = 200_000
 MAX_PAIRS = 250_000
 MAX_TETRAHEDRA = 200_000
 MAX_SMOOTH_ITERATIONS = 100
-RELATIVE_DEGENERACY = 1e-12
 QUALITY_ROUNDOFF = 1e-12
 MAX_SURFACE_EDGE_ASPECT = 4
 
 
-@dataclass(frozen=True)
-class SurfaceGroup:
-    dimension: int
-    tag: int
-    name: str
-    triangle_ids: tuple[int, ...]
-
-
-@dataclass(frozen=True)
-class ClosedSurface:
-    node_ids: tuple[int, ...]
-    coordinates: tuple[tuple[float, float, float], ...]
-    triangle_ids: tuple[int, ...]
-    triangles: tuple[tuple[int, int, int], ...]
-    length_unit: str
-    signed_volume: float
-    physical_groups: tuple[SurfaceGroup, ...]
-
-
 def _fail(code, message, **details):
     raise PrepError(code, message, details)
-
-
-def _sub(a, b):
-    return tuple(x - y for x, y in zip(a, b))
-
-
-def _cross(a, b):
-    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0])
-
-
-def _dot(a, b):
-    return sum(x * y for x, y in zip(a, b))
-
-
-def _fraction_point(point):
-    return tuple(Fraction.from_float(value) for value in point)
 
 
 def _aspect_measure(squared_ratio):
@@ -75,83 +41,6 @@ def _aspect_measure(squared_ratio):
         return math.ldexp(math.sqrt(float(scaled)), exponent)
     except OverflowError:
         return "exceeds floating-point range"
-
-
-def _project(point, axis):
-    return tuple(value for index, value in enumerate(point) if index != axis)
-
-
-def _cross2(a, b):
-    return a[0] * b[1] - a[1] * b[0]
-
-
-def _inside(point, triangle, axis):
-    p = _project(point, axis)
-    tri = tuple(_project(value, axis) for value in triangle)
-    signs = [_cross2(_sub(tri[(i + 1) % 3], tri[i]), _sub(p, tri[i])) for i in range(3)]
-    return all(value >= 0 for value in signs) or all(value <= 0 for value in signs)
-
-
-def _on_segment(point, a, b):
-    edge, offset = _sub(b, a), _sub(point, a)
-    return not any(_cross(edge, offset)) and 0 <= _dot(offset, edge) <= _dot(edge, edge)
-
-
-def _segment_crossings(p, q, a, b, axis):
-    """Exact intersections of two coplanar segments, including collinear ends."""
-    p2, a2 = _project(p, axis), _project(a, axis)
-    r, s = _sub(_project(q, axis), p2), _sub(_project(b, axis), a2)
-    denominator = _cross2(r, s)
-    offset = _sub(a2, p2)
-    if denominator:
-        t, u = _cross2(offset, s) / denominator, _cross2(offset, r) / denominator
-        if 0 <= t <= 1 and 0 <= u <= 1:
-            return [tuple(x + t * (y - x) for x, y in zip(p, q))]
-        return []
-    if _cross2(offset, r):
-        return []
-    return [point for point in (p, q, a, b) if _on_segment(point, p, q) and _on_segment(point, a, b)]
-
-
-def _segment_triangle(p, q, triangle, normal):
-    dp, dq = (_dot(normal, _sub(point, triangle[0])) for point in (p, q))
-    if dp > 0 and dq > 0 or dp < 0 and dq < 0:
-        return []
-    axis = max(range(3), key=lambda i: abs(normal[i]))
-    if dp == dq == 0:
-        points = [point for point in (p, q) if _inside(point, triangle, axis)]
-        for i in range(3):
-            points.extend(_segment_crossings(p, q, triangle[i], triangle[(i + 1) % 3], axis))
-        return points
-    t = dp / (dp - dq)
-    point = tuple(x + t * (y - x) for x, y in zip(p, q))
-    return [point] if _inside(point, triangle, axis) else []
-
-
-def _intersects_beyond_shared(left, right, points):
-    a, b = tuple(points[i] for i in left), tuple(points[i] for i in right)
-    na, nb = _cross(_sub(a[1], a[0]), _sub(a[2], a[0])), _cross(_sub(b[1], b[0]), _sub(b[2], b[0]))
-    shared = sorted(set(left) & set(right))
-    for tri, origin, normal in ((a, b[0], nb), (b, a[0], na)):
-        distances = [_dot(normal, _sub(point, origin)) for point in tri]
-        if all(value > 0 for value in distances) or all(value < 0 for value in distances):
-            return False
-        nonzero = [value for value in distances if value]
-        # Noncoplanar planes sharing an edge meet only on that edge. With one
-        # shared vertex, a strict same-side remainder meets only at the vertex.
-        if len(shared) == 2 and nonzero:
-            return False
-        if len(shared) == 1 and len(nonzero) == 2 and (all(v > 0 for v in nonzero) or all(v < 0 for v in nonzero)):
-            return False
-    allowed = tuple(points[i] for i in shared)
-    for source, target, normal in ((a, b, nb), (b, a, na)):
-        for i in range(3):
-            for point in _segment_triangle(source[i], source[(i + 1) % 3], target, normal):
-                if not allowed or (len(allowed) == 1 and point != allowed[0]):
-                    return True
-                if len(allowed) == 2 and not _on_segment(point, *allowed):
-                    return True
-    return False
 
 
 def _check_intersections(triangles, coordinates, exact, triangle_ids):
@@ -172,7 +61,7 @@ def _check_intersections(triangles, coordinates, exact, triangle_ids):
             remaining.append((old_lower, old_upper, other))
             if any(old_upper[axis] < lower[axis] or upper[axis] < old_lower[axis] for axis in (1, 2)):
                 continue
-            if _intersects_beyond_shared(triangles[index], triangles[other], exact):
+            if not _shared_only(triangles[index], triangles[other], exact):
                 _fail("surface_self_intersection", "Facets intersect beyond their shared vertex or edge.",
                       triangle_ids=[triangle_ids[other], triangle_ids[index]])
         remaining.append((lower, upper, index))

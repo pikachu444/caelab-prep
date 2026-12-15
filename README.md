@@ -64,6 +64,8 @@ PowerShell에서 `./CAELab_Prep_Install_And_Run.bat -CreateShortcut`을 실행�
 
 ### 수동/개발자 설치
 
+Stage 3B부터 아래 설치 명령은 Git으로 `caelab-mesher`의 고정 버전(`738633a`)도 가져옵니다. 기존 환경에서는 같은 명령으로 의존성을 갱신하세요. 별도 메셔 저장소를 복제할 필요는 없습니다.
+
 Python 3.11 이상과 Git을 설치한 뒤 저장소를 엽니다. PowerShell에서 실행합니다. 기존 가상환경이 있다면 새로 만들지 말고 [설치 가이드](docs/usage.md#install-windows)에 따라 환경을 선택하세요.
 
 ```powershell

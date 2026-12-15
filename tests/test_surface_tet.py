@@ -70,6 +70,14 @@ def test_closed_sparse_surface_preserves_ids_groups_orientation_and_source(tmp_p
         result.physical_groups[0].name = "changed"
 
 
+def test_surface_admission_is_invariant_to_a_large_translation(tmp_path):
+    points = tuple(tuple(x + 1e7 for x in point) for point in CUBE)
+    path, _, _ = write_surface(tmp_path, points, CUBE_FACES)
+    surface = load_closed_surface(path, length_unit="mm")
+    assert surface.coordinates == points
+    assert surface.signed_volume == pytest.approx(1.0)
+
+
 def test_overlapping_physical_groups_preserve_facet_membership(tmp_path):
     path, _, facets = write_surface(tmp_path, version="4.1", groups=[(2, 7, "Boundary"), (2, 8, "Shared")])
     result = load_closed_surface(path, length_unit="cm")

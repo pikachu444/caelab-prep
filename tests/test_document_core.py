@@ -47,3 +47,27 @@ def test_observer_failure_does_not_undo_a_committed_command():
     dispatcher.subscribe(broken)
     dispatcher.execute(resource.id, 4, "set")
     assert resource.value == 4 and document.revision == 1 and dispatcher.can_undo
+
+
+def test_core_and_mesher_share_structured_errors():
+    from caelab_mesher.errors import MesherError
+
+    assert PrepError is MesherError
+    error = MesherError("mesh_quality", "Invalid cells", {"ids": [3]})
+    assert error.to_dict() == {"code": "mesh_quality", "message": "Invalid cells", "details": {"ids": [3]}}
+
+
+def test_standalone_core_retains_error_contract_without_mesher():
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    code = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from caelab_prep.cae_core import PrepError
+assert PrepError.__module__ == 'caelab_prep.cae_core.errors'
+assert PrepError('code', 'msg').to_dict() == {'code': 'code', 'message': 'msg', 'details': {}}
+"""
+    subprocess.run([sys.executable, "-I", "-S", "-B", "-c", code, str(Path(__file__).resolve().parents[1] / "src")],
+                   check=True, timeout=20)
