@@ -347,6 +347,8 @@ def validate_native_mesh(native_mesh: NativeMesh) -> NativeMesh:
         return validate_imported_mesh(native_mesh)
     if native_mesh.source_kind == "mesher_v3":
         return _validate_mesher_v3_native_mesh(native_mesh)
+    if native_mesh.source_kind == "general_mesher":
+        return _validate_general_mesher_native_mesh(native_mesh)
     if native_mesh.source_kind != "cad_gmsh" or native_mesh.groups:
         raise PrepError("invalid_native_mesh", "Unrecognised mesh source or unverified source groups.")
     assets = native_mesh.assets
@@ -449,6 +451,61 @@ def _validate_mesher_v3_native_mesh(native_mesh: NativeMesh) -> NativeMesh:
             seen_local_masters.add((eid, side))
             if any(n in slave_set for n in elem_nodes[eid]):
                 raise PrepError("invalid_native_mesh", "Mesher V3 tie surface cannot tie a brick node to its own element.")
+    return native_mesh
+
+
+def _validate_general_mesher_native_mesh(native_mesh: NativeMesh) -> NativeMesh:
+    """Validate a general-mesher NativeMesh DTO before PrepSession adoption.
+
+    The general mesher builds its NativeMesh from a verified pipeline output
+    with read-back and report verification.  Adoption validation checks
+    structural integrity: distinct IDs, valid physical families, no pyramids,
+    and consistent part ownership.
+    """
+    _PYRAMID_TYPES = {7, 14, 19}
+    if native_mesh.length_unit not in ("mm", "cm", "m"):
+        raise PrepError("invalid_native_mesh", "General mesher meshes require mm, cm or m coordinates.")
+    if native_mesh.groups:
+        raise PrepError("invalid_native_mesh", "General mesher meshes carry no source groups.")
+    if not native_mesh.nodes or not native_mesh.elements or not native_mesh.parts:
+        raise PrepError("invalid_native_mesh", "General mesher meshes require nonempty nodes, elements, and parts.")
+    node_ids: set[int] = set()
+    for node in native_mesh.nodes:
+        if (type(node.id) is not int or node.id <= 0 or node.id in node_ids
+                or not isinstance(node.xyz, tuple) or len(node.xyz) != 3
+                or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in node.xyz)):
+            raise PrepError("invalid_native_mesh", "General mesher requires distinct positive node IDs and finite 3D coordinates.")
+        node_ids.add(node.id)
+    seen_parts: dict[str, set[int]] = {}
+    part_dims: dict[str, int] = {}
+    for part in native_mesh.parts:
+        if (not part.uuid or part.uuid in seen_parts
+                or type(part.dimension) is not int or part.dimension not in (2, 3)):
+            raise PrepError("invalid_native_mesh", "General mesher requires distinct valid parts.")
+        seen_parts[part.uuid] = set(part.element_ids)
+        part_dims[part.uuid] = part.dimension
+    elem_ids: set[int] = set()
+    for cell in native_mesh.elements:
+        if type(cell.id) is not int or cell.id <= 0 or cell.id in elem_ids:
+            raise PrepError("invalid_native_mesh", "General mesher element IDs must be distinct positive integers.")
+        if type(cell.element_type) is not int:
+            raise PrepError("invalid_native_mesh", f"General mesher element metadata for {cell.id} must be exact integers.")
+        if cell.element_type in _PYRAMID_TYPES:
+            raise PrepError("solver_element_unsupported",
+                            f"Pyramid element {cell.id} (type {cell.element_type}) is never accepted by any solver profile.")
+        family = PHYSICAL_FAMILIES.get(cell.element_type)
+        if family is None:
+            raise PrepError("solver_element_unsupported", f"Unsupported general mesher element type {cell.element_type}.")
+        if (cell.dimension, cell.order, len(cell.node_ids)) != (family.dimension, family.order, family.width):
+            raise PrepError("invalid_native_mesh", f"Malformed general mesher connectivity for element {cell.id}.")
+        if any(type(nid) is not int for nid in cell.node_ids) or len(set(cell.node_ids)) != len(cell.node_ids) or not node_ids.issuperset(cell.node_ids):
+            raise PrepError("invalid_native_mesh", f"Missing or duplicate node references in element {cell.id}.")
+        if cell.part_uuid not in seen_parts or cell.id not in seen_parts[cell.part_uuid]:
+            raise PrepError("invalid_native_mesh", f"Element {cell.id} disagrees with general mesher part ownership.")
+        seen_parts[cell.part_uuid].remove(cell.id)
+        elem_ids.add(cell.id)
+    if any(seen_parts.values()):
+        raise PrepError("invalid_native_mesh", "General mesher part element_ids include missing elements.")
     return native_mesh
 
 

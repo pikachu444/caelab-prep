@@ -711,17 +711,20 @@ class PrepSession(AnalysisCaseCommands, SourceModelCommands, ModelRelationComman
             if prop_family not in allowed:
                 raise PrepError("incompatible_property", "Choose a shell property for surface meshes and a solid property for volume meshes.")
             mesher_v3 = native_mesh.source_kind == "mesher_v3"
+            general_mesher = native_mesh.source_kind == "general_mesher"
             _v3_rad = {2: "SH3N", 3: "SHELL", 4: "TETRA4", 5: "BRICK", 11: "TETRA10"}
-            if mesher_v3:
+            _general_rad = {2: "SH3N", 3: "SHELL", 4: "TETRA4", 5: "BRICK", 6: "PENTA6", 11: "TETRA10"}
+            _rad_map = _v3_rad if mesher_v3 else _general_rad
+            if mesher_v3 or general_mesher:
                 for cell in native_mesh.elements:
-                    if cell.element_type not in _v3_rad:
+                    if cell.element_type not in _rad_map:
                         raise PrepError("solver_element_unsupported",
                                         f"Radioss Starter adoption does not support {cell.element_name} ({cell.element_type}).")
                     if cell.dimension != native_mesh.dimension:
                         raise PrepError("incompatible_property",
                                         "Mixed 2D/3D adoption requires separate shell and solid property assignments.")
             has_tet10 = any(cell.kind == "tetra10" for cell in native_mesh.elements)
-            if mesher_v3 and has_tet10:
+            if (mesher_v3 or general_mesher) and has_tet10:
                 part_elem_types: dict[str, set[int]] = {}
                 for cell in native_mesh.elements:
                     part_elem_types.setdefault(cell.part_uuid, set()).add(cell.element_type)
@@ -742,7 +745,7 @@ class PrepSession(AnalysisCaseCommands, SourceModelCommands, ModelRelationComman
             structured = native_mesh.source_kind == "structured_recipe"
             structured_hex = structured and native_mesh.dimension == 3
             has_brick = any(cell.element_type == 5 for cell in native_mesh.elements)
-            if structured_hex or (mesher_v3 and has_brick):
+            if structured_hex or ((mesher_v3 or general_mesher) and has_brick):
                 try:
                     rows = property_owner.render().decode("latin1").splitlines()
                     isolid = int(rows[property_card.data[1]][:10].strip() or "0")
@@ -803,7 +806,7 @@ class PrepSession(AnalysisCaseCommands, SourceModelCommands, ModelRelationComman
                         raise
                     raise PrepError("native_precision", "Native field rounding would violate the structured mesh admission limits.",
                                     {"reason": exc.code, **exc.details}) from exc
-            elif mesher_v3:
+            elif mesher_v3 or general_mesher:
                 from .mesh_candidates import _cross, _sub
 
                 _hex_corners = (
@@ -907,10 +910,10 @@ class PrepSession(AnalysisCaseCommands, SourceModelCommands, ModelRelationComman
                 texts.append(newline.join([f"/PART/{identifier}", title(part_name), marker,
                     integer(prop[1]) + integer(material[1]) + f"{0:10d}", ""]))
                 cells = cells_by_part.get(part.uuid, [])
-                if mesher_v3:
+                if mesher_v3 or general_mesher:
                     grouped: dict[str, list] = {}
                     for cell in cells:
-                        grouped.setdefault(_v3_rad[cell.element_type], []).append(cell)
+                        grouped.setdefault(_rad_map[cell.element_type], []).append(cell)
                     for keyword, bucket in grouped.items():
                         if keyword == "TETRA10":
                             from .tet10_geometry import native_tet10_nodes
@@ -928,7 +931,7 @@ class PrepSession(AnalysisCaseCommands, SourceModelCommands, ModelRelationComman
                     else:
                         rows = [integer(element_map[cell.id]) + "".join(integer(node_map[node]) for node in cell.node_ids) for cell in cells]
                     texts.append(newline.join([f"/{keyword}/{identifier}", marker, *rows, ""]))
-            if mesher_v3 and native_mesh.ties:
+            if (mesher_v3 or general_mesher) and native_mesh.ties:
                 hex_faces = ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7))
                 brick_nodes = {cell.id: cell.node_ids for cell in native_mesh.elements if cell.element_type == 5}
                 ns_used = {}
