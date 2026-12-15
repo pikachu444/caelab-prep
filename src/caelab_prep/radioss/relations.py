@@ -143,7 +143,12 @@ def node_support(resources, projection, node_ids):
                     x = unit(subtract(b,a)); z = unit(cross(x, subtract(c,a))); y = unit(cross(z,x))
                     for identifier in targets: rotations[identifier] = [x,y,z] if drill == 1 else [x,y]
             elif family in ("BRICK", "TETRA4", "TETRA10") and pair in ("PROP/SOLID", "PROP/TYPE14"):
-                if family == "BRICK" and int(rows[1][:10].strip() or "0") != 1: raise ValueError("Only linear brick Isolid=1 is supported")
+                if family == "BRICK":
+                    isolid = int(rows[1][:10].strip() or "0")
+                    if isolid not in (1, 17) or (isolid == 17 and tuple(int(rows[1][start:start+10].strip() or "0") for start in (10, 20)) != (4, 0)):
+                        raise ValueError("Brick translations require Isolid1 or small-strain Lagrangian Isolid17")
+                    # This describes mechanical DOFs only. Experimental native
+                    # adoption/export/execution still require their solver profile.
                 if family == "TETRA4" and int(rows[1][60:70].strip() or "0") != 1000: raise ValueError("Only linear tetra4 Itetra4=1000 is supported")
                 if family == "TETRA10" and tuple(int(rows[1][start:start + 10].strip() or "0") for start in (10, 20, 40)) != (4, 0, 1000):
                     raise ValueError("Only Lagrangian Tet10 Itetra10=1000 and Ismstr=4 are supported")

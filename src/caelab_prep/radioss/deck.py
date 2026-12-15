@@ -40,6 +40,18 @@ def coordinate_text(value: float) -> str:
 
 _INCLUDE = re.compile(r"^\s*#include\b(.*)$", re.I)
 _FILE_DIRECTIVE = re.compile(r"^\s*#(?:include|enddata)\b", re.I)
+_TEXT_LINES = re.compile(r"([^\n\r\v\f\x1c-\x1e\x85\u2028\u2029]*)(?:\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]|$)")
+
+
+def _text_lines(text):
+    """Iterate splitlines-compatible rows without retaining a second row list."""
+    for match in _TEXT_LINES.finditer(text):
+        if match.start() < len(text):
+            yield match[1]
+
+
+def _first_line(text):
+    return next(_text_lines(text), "")
 
 
 @dataclass(frozen=True)
@@ -263,7 +275,7 @@ class DeckResource:
     def _category(keyword: str) -> str:
         root = keyword.upper().split("/")[1]
         return {"NODE": "Nodes", "SHELL": "Elements", "SH3N": "Elements", "BRICK": "Elements",
-                "QUAD": "Elements", "SH4N": "Elements",
+                "QUAD": "Elements", "SH4N": "Elements", "SPHCEL": "Elements", "SPRING": "Elements", "PENTA6": "Elements", "PYRA5": "Elements",
                 "TETRA4": "Elements", "TETRA": "Elements", "TETRA10": "Elements", "BEAM": "Elements", "TRUSS": "Elements",
                 "MAT": "Materials", "PROP": "Properties", "PART": "Parts", "BCS": "Constraints",
                 "INTER": "Contacts", "FUNCT": "Curves", "GRNOD": "Groups", "SURF": "Groups",
@@ -725,7 +737,8 @@ class DeckResource:
         diagnostics = []
         part_element_kinds: dict[int, set[str]] = {}
         shapes = {"SHELL": ("quad", 4), "QUAD": ("quad", 4), "SH3N": ("triangle", 3), "BRICK": ("hexahedron", 8),
-                  "TETRA4": ("tetra", 4), "TETRA10": ("tetra10", 10), "BEAM": ("line", 2), "TRUSS": ("line", 2)}
+                  "TETRA4": ("tetra", 4), "TETRA10": ("tetra10", 10), "BEAM": ("line", 2), "TRUSS": ("line", 2),
+                  "SPRING": ("line", 2), "SPHCEL": ("vertex", 1), "PENTA6": ("wedge", 6), "PYRA5": ("pyramid", 5)}
         for card in self.cards:
             key = card.keyword.upper().split("/")
             if key[1] == "NODE":
@@ -743,7 +756,7 @@ class DeckResource:
                         diagnostics.append({"severity": "warning", "code": "node_display_parse", "message": "일부 절점 행을 표시하지 못했습니다.", "line": index + 1})
                 continue
             formulation = ELEMENT_ALIASES.get(key[1], key[1])
-            if formulation not in shapes or not card.data:
+            if formulation not in shapes:
                 continue
             kind, count = shapes[formulation]
             token = key[2].strip() if len(key) > 2 else ""
@@ -753,6 +766,8 @@ class DeckResource:
                 # sharing their viewport shape with other elements.
                 part_kind = formulation if formulation in ("QUAD", "BEAM", "TRUSS") else kind
                 part_element_kinds.setdefault(part, set()).add(part_kind)
+            if not card.data:
+                continue
             if formulation == "TETRA10":
                 from .tetra10 import records
                 offset = 0
@@ -793,7 +808,8 @@ class DeckResource:
                         identifier = int(field)
                         if identifier <= 0:
                             raise ValueError("Element ID must be a positive integer.")
-                        connectivity = [int(line[p:p + 10]) for p in range(10, (count + 1) * 10, 10)]
+                        connectivity = ([identifier] if formulation == "SPHCEL" else
+                                        [int(line[p:p + 10]) for p in range(10, (count + 1) * 10, 10)])
                         cells.append({"id": identifier, "type": kind, "formulation": key[1], "nodes": connectivity, "part_id": part,
                                       "card_id": card.id, "resource_id": self.id})
                     except ValueError:

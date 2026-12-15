@@ -82,8 +82,11 @@
 1. **Batch 1 — Storage Preflight & Async Read Review** (`storage.py`, `cae_core/document.py`, `source_models.py`, `ui/source_models.py`, `recipe_archives.py`)
    - Exclude all `FeatureArchive` references; keep `caelab-prep`'s `.caeprep` project schema intact.
    - Verify with: `pytest -q tests/test_document_core.py tests/test_project_roundtrip.py tests/test_source_models.py tests/test_source_models_ux_and_launcher.py`.
+   - **Status**: ✅ **Done** — commit `d69dc81` (`Stage 5 Batch 1`). 135 passed, 1 skipped.
 2. **Batch 2 — Radioss Deck Parsing Performance & Starter Validation** (`radioss/deck.py` clean portions, `radioss/relations.py`, `radioss/assembly.py`)
    - Replace `..reconstruction.meshing_process` cancellation helper with standard `threading.Event` check.
-   - Verify with: `pytest -q tests/test_radioss_editing.py tests/test_radioss_modeling.py tests/test_radioss_defaults.py tests/test_pr01_material_law2_adoption.py`.
+   - Also ports: `ui/design/tokens.py` Particle palette; `_text_lines`/`_first_line` helpers; SPHCEL/SPRING/PENTA6/PYRA5 element support; `session.py` import fix (`MAX_RECIPE_BYTES` → `structured_geometry`).
+   - Verify with: `pytest -q tests/test_document_core.py tests/test_project_roundtrip.py tests/test_source_models.py tests/test_source_models_ux_and_launcher.py tests/test_radioss_editing.py tests/test_mixed_relations.py tests/test_projection_contract.py tests/test_radioss_modeling.py tests/test_cons05_stage5_shared_core.py`.
+   - **Status**: ✅ **Done** — 244 passed, 3 skipped.
 3. **Stage 3 Handoff Dependency Note**:
    - After `caelab-mesher#2` (`440a9e1`/`faf2053`) merges and `REA-BeidPrep#30` (`[CONS-03A]`) validates external `caelab-mesher` consumption, Stage 3B will switch `caelab-prep`'s 14 `MESHER_OWNED_STAGE3` modules onto `caelab-mesher`.

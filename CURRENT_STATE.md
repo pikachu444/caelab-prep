@@ -2,9 +2,11 @@
 
 실행 순서는 [단계 계획 앞부분](docs/execution-stages.md#execution-order)을 따릅니다. 첫 코드는 D03 표시 갱신이며 D23/D38의 기존 과업 확인, D24/D25 성능·편집 확대, D26–D31 메시·8제품 후속, D19 재료 적용, D33/D34/D36 실제 환경·전체 인수까지 이어갑니다. 이 문서의 N01–N26 상태와 7/16/3 분류는 유지합니다.
 
-## Stage 5 (`[CONS-05]` #103) Phase 1 공유 코어 감사 — 2026-12-15
+## Stage 5 (`[CONS-05]` #103) 공유 코어 감사 — Batch 1 & 2 완료 — 2026-12-15
 
-- [Stage 5 공유 코어 분류표](docs/stage5-shared-core-audit.md) · [이슈 #103](https://github.com/pikachu444/caelab-prep/issues/103): `caelab-prep`(`4baf9e9`) vs `REA-BeidPrep`(`7ec4390`) 공용 `src/` 110개 중 실제 분기 49개를 전수 감사했습니다(`61`개 개행 정규화 동일, `MESHER_OWNED_STAGE3` 14개, `KEEP_PREP_AHEAD` 16개, `CHERRY_PICK_CLEAN` 9개, `SKIP_REA_ONLY_HOOKS` 10개). Batch 1(`storage`/비동기 읽기 검토) · Batch 2(RAD 파서 성능·검증) 선별 이관은 후속 구현 PR에서 진행합니다.
+- [Stage 5 공유 코어 분류표](docs/stage5-shared-core-audit.md) · [이슈 #103](https://github.com/pikachu444/caelab-prep/issues/103): `caelab-prep`(`4baf9e9`) vs `REA-BeidPrep`(`7ec4390`) 공용 `src/` 110개 중 실제 분기 49개를 전수 감사했습니다(`61`개 개행 정규화 동일, `MESHER_OWNED_STAGE3` 14개, `KEEP_PREP_AHEAD` 16개, `CHERRY_PICK_CLEAN` 9개, `SKIP_REA_ONLY_HOOKS` 10개).
+- **Batch 1** (`d69dc81`): `storage.py` 크로스 플랫폼 메모리/디스크 프리플라이트(`ResourceCapacityError`, `available_memory`, `require_memory`, `preflight_archive`), `cae_core/document.py` `CommandDispatcher(validate=)` 콜백, `recipe_archives.py` 경계 없는 스트리밍, `ui/source_models.py` `_ReviewReadTask`/`_ReadReviewDialog` 비차단 비동기 읽기 검토. 135 passed, 1 skipped.
+- **Batch 2** (이번 커밋): `radioss/deck.py` `_text_lines`/`_first_line` 헬퍼 + SPHCEL/SPRING/PENTA6/PYRA5 요소 범주·형상 지원, `radioss/relations.py` BRICK Isolid 1/17 검증 확장, `ui/design/tokens.py` Particle 색 토큰 추가, `session.py` `MAX_RECIPE_BYTES` 임포트 경로 수정. 25개 신규 회귀 시험(`tests/test_cons05_stage5_shared_core.py`) 추가 및 CI `qt-document` 잡 등록. 244 passed, 3 skipped.
 
 ## Wave 3B — 초기 기동(`PR-06`)·트리/하이라이트(`PR-05`)·Courant Δt 경고(`PR-07`) — 2026-12-14
 

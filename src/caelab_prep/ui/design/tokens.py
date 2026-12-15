@@ -96,6 +96,7 @@ ELEMENT_FAMILY_PALETTE_LIGHT = {
     "Quad8": "#3898ad",
     "Tri6": "#c4687a",
     "Line2": "#7b8794",
+    "Particle": "#cd8c39",
 }
 
 ELEMENT_FAMILY_PALETTE_DARK = {
@@ -111,6 +112,7 @@ ELEMENT_FAMILY_PALETTE_DARK = {
     "Quad8": "#4cb6cc",
     "Tri6": "#db7d8f",
     "Line2": "#95a3b3",
+    "Particle": "#efb756",
 }
 
 
