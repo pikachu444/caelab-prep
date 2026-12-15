@@ -39,7 +39,8 @@ from .shell_normals import ShellNormalCommands
 from .element_deletion import ElementDeletionCommands
 from .part_reassignment import PartReassignmentCommands
 from .edge_splits import EdgeSplitCommands
-from .recipe_archives import StructuredRecipeArchive, RecipeArchiveCommands, MAX_RECIPE_BYTES
+from .recipe_archives import StructuredRecipeArchive, RecipeArchiveCommands
+from .structured_geometry import MAX_RECIPE_BYTES
 
 
 PROJECT_FORMAT = "caelab-prep-project"

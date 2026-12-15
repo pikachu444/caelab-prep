@@ -114,8 +114,9 @@ class _BatchEntry:
 class CommandDispatcher:
     """Commit validated states, with the same revisions and events for every caller."""
 
-    def __init__(self, document: Document):
+    def __init__(self, document: Document, *, validate=None):
         self.document = document
+        self.validate = validate
         self._undo: list[_Entry | _BatchEntry] = []
         self._redo: list[_Entry | _BatchEntry] = []
         self._listeners: list[Callable[[ChangeSet], None]] = []
@@ -156,6 +157,8 @@ class CommandDispatcher:
         before = resource.snapshot()
         if before == state:
             return None
+        if self.validate is not None:
+            self.validate({resource_id: state}, (), ())
         # Resource.restore must validate before assigning; keep a rollback as a last boundary.
         try:
             resource.restore(state)
@@ -252,6 +255,8 @@ class CommandDispatcher:
                 changes.append(_ResourceChange(resource, before, after))
         if not changes:
             return None
+        if self.validate is not None:
+            self.validate(states, additions, removals)
         entry = _BatchEntry(tuple(changes), label, object_ids, kind)
         self._apply_many(entry.changes, forward=True)
         self._undo.append(entry)
