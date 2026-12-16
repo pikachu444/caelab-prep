@@ -146,7 +146,7 @@ class ViewportFrame(QFrame):
         self.bar.setObjectName("viewportBar")
         self.header = QHBoxLayout(self.bar)
         header = self.header
-        header.setContentsMargins(8, 3, 6, 3)
+        header.setContentsMargins(8, 2, 6, 2)
         header.setSpacing(6)
         self.title = _ViewContext(title)
         self.title.setObjectName("groupTitle")

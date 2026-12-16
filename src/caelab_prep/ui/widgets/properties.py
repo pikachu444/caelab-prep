@@ -31,7 +31,8 @@ class _PropertyRow(QFrame):
         self.label.setBuddy(editor)
         grid.addWidget(self.label, 0, 0)
         editor.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.value_cell = QWidget()
+        self.value_cell = QFrame()
+        self.value_cell.setObjectName("propertyValueCell")
         value_layout = QHBoxLayout(self.value_cell)
         value_layout.setContentsMargins(2, 0, 2, 0)
         value_layout.setSpacing(2)
@@ -39,7 +40,8 @@ class _PropertyRow(QFrame):
         grid.addWidget(self.value_cell, 0, 1)
         self.editor, self.unit_widget = editor, unit_widget
         self.multiline = bool(getattr(editor, "is_multiline", False))
-        self.unit_cell = QWidget()
+        self.unit_cell = QFrame()
+        self.unit_cell.setObjectName("propertyUnitCell")
         unit_layout = QHBoxLayout(self.unit_cell)
         unit_layout.setContentsMargins(2, 0, 2, 0)
         if unit_widget is not None:
@@ -47,6 +49,7 @@ class _PropertyRow(QFrame):
                 unit_widget.setObjectName("propertyUnitBadge")
                 unit_widget.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 unit_widget.setMinimumWidth(46)
+                unit_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
                 unit_widget.setWordWrap(True)
             unit_widget.setToolTip(unit_widget.currentText() if isinstance(unit_widget, QComboBox) else unit_widget.text())
             unit_layout.addWidget(unit_widget)
@@ -57,6 +60,8 @@ class _PropertyRow(QFrame):
         self.error.hide()
 
     def reset_layout(self):
+        self.setProperty("tabular", False)
+        self.setProperty("alt", False)
         for widget in (self.label, self.value_cell, self.unit_cell):
             self.grid.removeWidget(widget)
             widget.setMinimumWidth(0)
@@ -65,6 +70,8 @@ class _PropertyRow(QFrame):
         self.setMaximumWidth(16777215)
         self.grid.setContentsMargins(0, 1, 0, 1)
         self.grid.setVerticalSpacing(0)
+        self.value_cell.layout().setContentsMargins(2, 0, 2, 0)
+        self.unit_cell.layout().setContentsMargins(2, 0, 2, 0)
         for column in range(3):
             self.grid.setColumnStretch(column, 0)
         self.label.setContentsMargins(5, 0, 4, 0)
@@ -165,11 +172,19 @@ class _ColumnPresentation:
         self.headers = ("Name", "Value") if paired else ("Name", "Value", "Unit")
 
     def compose(self, rows, specs):
-        for row in rows.values():
+        for idx, row in enumerate(rows.values()):
             if row.multiline:
                 row.stack_label()
-            elif self.paired:
-                row.pair_unit()
+            else:
+                row.setProperty("tabular", True)
+                row.setProperty("alt", (idx % 2) == 1)
+                row.grid.setContentsMargins(0, 0, 0, 0)
+                row.value_cell.layout().setContentsMargins(0, 0, 0, 0)
+                row.unit_cell.layout().setContentsMargins(0, 0, 0, 0)
+                if self.paired:
+                    row.pair_unit()
+            row.style().unpolish(row)
+            row.style().polish(row)
         return _grouped_body(rows, specs)
 
     def fit(self, panel):
@@ -260,6 +275,10 @@ class PropertyEditor(QWidget):
             f"QFrame#propertySectionHeading {{ background: {TOKENS['raised']}; "
             f"border-top: 1px solid {TOKENS['divider']}; border-bottom: 1px solid {TOKENS['divider']}; }}"
             f"QFrame#propertyRow {{ background: {TOKENS['surface']}; border-bottom: 1px solid {TOKENS['alternate']}; }}"
+            f"QFrame#propertyRow[tabular='true'] {{ background: {TOKENS['surface']}; border-bottom: 1px solid {TOKENS['divider']}; min-height: 22px; }}"
+            f"QFrame#propertyRow[tabular='true'][alt='true'] {{ background: {TOKENS['alternate']}; }}"
+            f"QFrame#propertyRow[tabular='true'] QFrame#propertyValueCell, "
+            f"QFrame#propertyRow[tabular='true'] QFrame#propertyUnitCell {{ border-left: 1px solid {TOKENS['divider']}; background: transparent; }}"
             f"QLabel#propertyLabel[invalid='true'] {{ color: {TOKENS['error']}; font-weight: bold; }}")
         self.editors, self.specs, self.errors, self.unit_selectors = {}, {}, {}, {}
         self._rows = {}

@@ -513,12 +513,12 @@ def test_mesh_candidate_dialog_revolved_sweep_housing_and_non_axisymmetric_guida
 
 
 def test_prep_workspace_1440x900_sliced_hybrid_bracket_and_housing_dark_and_light_ko(tmp_path, monkeypatch):
-    # Verify unset env vars keep default Light + English for all 8 PROFILES compatibility
+    # Verify unset env vars keep default Dark + English for all 8 PROFILES compatibility
     monkeypatch.delenv("CAELAB_THEME_MODE", raising=False)
     monkeypatch.delenv("CAELAB_UI_LANGUAGE", raising=False)
     default_win = MainWindow(enable_viewport=False)
     try:
-        assert default_win.theme_mode == "light"
+        assert default_win.theme_mode == "dark"
         assert default_win.ui_language == "en"
         assert default_win.viewport_inspection_bar.section_label.text() == "Section cut"
         assert default_win.viewport_inspection_bar.color_label.text() == "Color by"
