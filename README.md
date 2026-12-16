@@ -9,7 +9,7 @@
 | 저장소 | 정식 소유 범위 (목표 구조) | 현재 단계 / 상태 |
 |---|---|---|
 | [caelab-mesher](https://github.com/pikachu444/caelab-mesher) | Qt·Radioss 비의존 독립 CAD 메셔 백엔드 (`STEP`/`BREP`/`IGES` → `MSH 4.1`/`2.2`, 보고서 JSON, INP 등) | **Phase 1–3 + GEN-06 완료** (공개 `caelab-mesher` 패키지) |
-| **caelab-prep** (이 저장소) | **단일 정식 공용 CAE 코어**, OpenRadioss/OpenCourant 데스크톱 전처리 앱, 8개 프로그램 방식 GUI, **메시 채택·솔버 게이트·Undo 계층** | **UI-1/UI-2 + Track 2 완료** (다크 기본 테마·8모드 공학 리본·표 형식 속성 그리드·CalculiX `.inp` GUI 내보내기·`general_mesher` Phase 1–3) |
+| **caelab-prep** (이 저장소) | **단일 정식 공용 CAE 코어**, OpenRadioss/OpenCourant 데스크톱 전처리 앱, 8개 프로그램 방식 GUI, **메시 채택·솔버 게이트·Undo 계층** | **UI-1~UI-3 + Track 2 완료** (HyperMesh형 78% 3D 뷰포트·3D 마이크로패널·상세 메시 옵션·`tet_optimizer` 품질 개선·8모드 리본·CalculiX `.inp`·`general_mesher`) |
 | [caelab-workbench](https://github.com/pikachu444/caelab-workbench) | 프로젝트·솔버 실행·결과 허브, 전문가 자문, MDO 스튜디오, Windows 통합 배포 묶음 | **Stage 7 예정** (Prep/메셔 통합 배포 허브) |
 | [REA-BeidPrep](https://github.com/pikachu444/REA-BeidPrep) | 원제품 동등성 비교·평가 기준 저장소 (`docs/reconstruction`, `scripts/evaluation`, 벤치마크 근거) | **Stage 1 출처 감사 완료** (Stage 3~6 이후 비교 기준 저장소로 전환) |
 

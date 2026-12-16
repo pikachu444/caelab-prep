@@ -7,6 +7,7 @@ from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDialog,
     QDockWidget,
     QFormLayout,
     QFrame,
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QSizePolicy,
+    QSplitter,
     QStackedWidget,
     QTabBar,
     QTableWidget,
@@ -123,15 +125,23 @@ def _optional_int(edit: NumericEdit, field_label: str) -> int | None:
 
 
 class MeshControlsPanel(QWidget):
-    """Compact panel configuring caelab_mesher.reconstruction.mesh_controls rules."""
+    """Panel configuring caelab_mesher.reconstruction.mesh_controls rules."""
 
     controls_changed = Signal(object)
 
-    def __init__(self, parent: QWidget | None = None, *, language: str | None = None, theme_mode: str | None = None):
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        language: str | None = None,
+        theme_mode: str | None = None,
+        layout_mode: str = "compact",
+    ):
         super().__init__(parent)
         self.setObjectName("meshControlsPanel")
         self.ui_language = "ko" if str(language or getattr(parent, "ui_language", "en")).strip().lower() == "ko" else "en"
         self.theme_mode = "dark" if str(theme_mode or getattr(parent, "theme_mode", "dark")).strip().lower() == "dark" else "light"
+        self._layout_mode = "dialog" if layout_mode == "dialog" else "compact"
 
         self._edge_divisions: list = []
         self._washers: list = []
@@ -163,6 +173,29 @@ class MeshControlsPanel(QWidget):
         hdr_layout.addWidget(self.clear_all_button)
         root.addWidget(header)
 
+        if self._layout_mode == "dialog":
+            body_split = QSplitter(Qt.Orientation.Horizontal, self)
+            body_split.setObjectName("meshControlsBodySplit")
+            left_col = QWidget(body_split)
+            left_lay = QVBoxLayout(left_col)
+            left_lay.setContentsMargins(0, 0, gap, 0)
+            left_lay.setSpacing(gap)
+            right_col = QWidget(body_split)
+            right_lay = QVBoxLayout(right_col)
+            right_lay.setContentsMargins(gap, 0, 0, 0)
+            right_lay.setSpacing(gap)
+            body_split.addWidget(left_col)
+            body_split.addWidget(right_col)
+            body_split.setStretchFactor(0, 5)
+            body_split.setStretchFactor(1, 4)
+            body_split.setSizes([430, 330])
+            root.addWidget(body_split, 1)
+            form_container = left_lay
+            table_container = right_lay
+        else:
+            form_container = root
+            table_container = root
+
         # Rule category tabs
         self.rule_tabs = QTabBar(self)
         self.rule_tabs.setObjectName("meshModeTabs")
@@ -170,11 +203,13 @@ class MeshControlsPanel(QWidget):
         self.rule_tabs.setUsesScrollButtons(True)
         for _ in range(5):
             self.rule_tabs.addTab("")
-        root.addWidget(self.rule_tabs)
+        form_container.addWidget(self.rule_tabs)
 
         self.rule_stack = QStackedWidget(self)
         self.rule_stack.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
-        root.addWidget(self.rule_stack)
+        form_container.addWidget(self.rule_stack)
+        if self._layout_mode == "dialog":
+            form_container.addStretch(1)
 
         # --- Page 0: EdgeDivisionControl ---
         edge_page = QWidget(self.rule_stack)
@@ -347,7 +382,7 @@ class MeshControlsPanel(QWidget):
         # Active rules table
         self.rules_label = QLabel(self)
         self.rules_label.setObjectName("groupTitle")
-        root.addWidget(self.rules_label)
+        table_container.addWidget(self.rules_label)
 
         self.rules_table = QTableWidget(0, 3, self)
         self.rules_table.verticalHeader().hide()
@@ -357,7 +392,7 @@ class MeshControlsPanel(QWidget):
         self.rules_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.rules_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.rules_table.setAlternatingRowColors(True)
-        root.addWidget(self.rules_table, 1)
+        table_container.addWidget(self.rules_table, 1)
 
         table_btns = QHBoxLayout()
         table_btns.setSpacing(gap)
@@ -365,7 +400,7 @@ class MeshControlsPanel(QWidget):
         self.remove_selected_button.setEnabled(False)
         table_btns.addStretch(1)
         table_btns.addWidget(self.remove_selected_button)
-        root.addLayout(table_btns)
+        table_container.addLayout(table_btns)
 
         self.error_label = QLabel(self)
         self.error_label.setObjectName("inputError")
@@ -649,7 +684,7 @@ class MeshControlsPanel(QWidget):
             tgt = f"E[{','.join(str(t) for t in c.edge_tags)}]"
             sz = f"n={c.divisions}" if c.divisions is not None else f"h/D={c.h_rel:.4g}"
             param = f"{sz}, {c.distribution}" + (f" (bias={c.bias:.3g})" if c.distribution != "uniform" else "")
-            rows.append(("edge", idx, "변 분할" if ko else "EdgeDiv", tgt, param))
+            rows.append(("edge", idx, "모서리 분할" if ko else "Edge Split", tgt, param))
         for idx, c in enumerate(self._washers):
             if c.edge_tags is not None:
                 tgt = f"E[{','.join(str(t) for t in c.edge_tags)}]"
@@ -659,10 +694,10 @@ class MeshControlsPanel(QWidget):
                 tgt = f"r/D=[{r0},{r1}]"
             circ = f"n={c.circumferential_divisions}" if c.circumferential_divisions is not None else ("자동" if ko else "auto")
             param = f"{circ}, L={c.layers}, w/R={c.width_over_radius:.3g}"
-            rows.append(("washer", idx, "와셔" if ko else "Washer", tgt, param))
+            rows.append(("washer", idx, "홀 동심층" if ko else "Hole Washer", tgt, param))
         for idx, c in enumerate(self._curvature):
             if c.entity_tags is None:
-                tgt = "전역" if ko else "Global"
+                tgt = "전체 모델" if ko else "Global"
             else:
                 pfx = "E" if c.dimension == 1 else "F"
                 tgt = f"{pfx}[{','.join(str(t) for t in c.entity_tags)}]"
@@ -673,7 +708,7 @@ class MeshControlsPanel(QWidget):
                 parts.append(f"N≥{c.min_elements_per_circle}")
             if c.chord_over_h is not None:
                 parts.append(f"δ/h≤{c.chord_over_h:.3g}")
-            rows.append(("curvature", idx, "곡률" if ko else "Curvature", tgt, ", ".join(parts)))
+            rows.append(("curvature", idx, "곡률 세분화" if ko else "Curvature", tgt, ", ".join(parts)))
         for idx, c in enumerate(self._entity_sizing):
             pfx = "F" if c.dimension == 2 else "V"
             tgt = f"{pfx}[{','.join(str(t) for t in c.entity_tags)}]"
@@ -682,14 +717,14 @@ class MeshControlsPanel(QWidget):
                 parts.append(f"hmin={c.h_min_rel:.4g}")
             if c.gradation is not None:
                 parts.append(f"grad={c.gradation:.3g}")
-            rows.append(("entity", idx, "형상 크기" if ko else "EntitySize", tgt, ", ".join(parts)))
+            rows.append(("entity", idx, "파트·면 크기" if ko else "Local Size", tgt, ", ".join(parts)))
         if self._protection is not None:
             p = self._protection
-            tgt = f"잠금 {len(p.locked_entities)}개" if ko else f"{len(p.locked_entities)} locked"
+            tgt = f"고정 {len(p.locked_entities)}개" if ko else f"{len(p.locked_entities)} locked"
             param = f"angle={p.feature_angle_deg:.3g}°"
             if p.locked_entities:
                 param += " · " + ",".join(f"{d}:{t}" for d, t in p.locked_entities)
-            rows.append(("protection", 0, "특징 보호" if ko else "Protection", tgt, param))
+            rows.append(("protection", 0, "형상 보존" if ko else "Feature Guard", tgt, param))
 
         self._rule_index = [(k, i) for k, i, *_ in rows]
         self.rules_table.setRowCount(len(rows))
@@ -704,11 +739,11 @@ class MeshControlsPanel(QWidget):
         count = len(rows)
         if ko:
             self.status_badge.setText(
-                f"활성 메시 제어 규칙 {count}개 · 검증 완료" if count else "활성 규칙 없음 (기본 크기 제어 사용)"
+                f"적용된 국부 크기 규칙 {count}건 · 검증 완료" if count else "국부 규칙 없음 (전역 기준 크기 사용)"
             )
         else:
             self.status_badge.setText(
-                f"{count} active mesh control rule(s) · valid" if count else "No active rules (default sizing)"
+                f"{count} local sizing rule(s) applied · valid" if count else "No local rules (global default sizing)"
             )
         self.clear_all_button.setEnabled(count > 0)
 
@@ -724,9 +759,9 @@ class MeshControlsPanel(QWidget):
         ko = self._ko()
 
         tab_names = (
-            ("변 분할", "와셔", "곡률", "형상 크기", "특징 보호")
+            ("모서리 분할", "홀 동심층", "곡률 세분화", "파트·면 크기", "형상 보존")
             if ko
-            else ("Edge", "Washer", "Curvature", "Entity", "Protect")
+            else ("Edge Split", "Hole Washer", "Curvature", "Local Size", "Feature Guard")
         )
         with QSignalBlocker(self.rule_tabs):
             for i, txt in enumerate(tab_names):
@@ -735,85 +770,161 @@ class MeshControlsPanel(QWidget):
         self.clear_all_button.setText("전체 초기화" if ko else "Clear all")
 
         # Edge Division
-        self._edge_tags_lbl.setText("변 태그" if ko else "Edge tags")
+        self._edge_tags_lbl.setText("모서리 ID" if ko else "Edge IDs")
         self.edge_tags_edit.setPlaceholderText("예: 1, 2, 5-8" if ko else "e.g. 1, 2, 5-8")
-        self._edge_mode_lbl.setText("지정 방식" if ko else "Mode")
+        self._edge_mode_lbl.setText("지정 방식" if ko else "Sizing mode")
         with QSignalBlocker(self.edge_mode_combo):
-            self.edge_mode_combo.setItemText(0, "분할 수 (divisions)" if ko else "Divisions count")
-            self.edge_mode_combo.setItemText(1, "상대 크기 (h_rel)" if ko else "Relative size (h_rel)")
+            self.edge_mode_combo.setItemText(0, "분할 수 (divisions)" if ko else "Division count")
+            self.edge_mode_combo.setItemText(1, "상대 요소 크기 (h/D)" if ko else "Relative size (h/D)")
         self._edge_divs_lbl.setText("분할 수" if ko else "Divisions")
-        self._edge_hrel_lbl.setText("상대 크기 h/D" if ko else "Rel size h_rel")
-        self._edge_dist_lbl.setText("분포" if ko else "Distribution")
+        self._edge_hrel_lbl.setText("상대 크기 h/D" if ko else "Rel size h/D")
+        self._edge_dist_lbl.setText("간격 분포" if ko else "Distribution")
         with QSignalBlocker(self.edge_distribution_combo):
-            self.edge_distribution_combo.setItemText(0, "균일 (uniform)" if ko else "uniform")
-            self.edge_distribution_combo.setItemText(1, "점증 (progression)" if ko else "progression")
-            self.edge_distribution_combo.setItemText(2, "양끝 조밀 (bump)" if ko else "bump")
-        self._edge_bias_lbl.setText("편향비 (bias)" if ko else "Bias")
-        self.add_edge_button.setText("변 분할 규칙 추가" if ko else "Add Edge Division")
+            self.edge_distribution_combo.setItemText(0, "균일 (Uniform)" if ko else "Uniform")
+            self.edge_distribution_combo.setItemText(1, "단방향 점증 (Progression)" if ko else "Progression")
+            self.edge_distribution_combo.setItemText(2, "양끝 조밀 (Bump)" if ko else "Bump")
+        self._edge_bias_lbl.setText("크기 구배비 (Bias)" if ko else "Bias ratio")
+        self.add_edge_button.setText("모서리 분할 규칙 추가" if ko else "Add Edge Split")
 
         # Washer
-        self._washer_tags_lbl.setText("홀 변 태그" if ko else "Hole edge tags")
+        self._washer_tags_lbl.setText("홀 경계 모서리 ID" if ko else "Hole edge IDs")
         self.washer_edge_tags_edit.setPlaceholderText("비우면 반경 범위 사용 (예: 3, 4)" if ko else "Optional if radius set (e.g. 3, 4)")
         self._washer_rad_lbl.setText("반경비 r/D (최소·최대)" if ko else "Radius r/D (min·max)")
         self.washer_min_r_edit.setPlaceholderText("최소" if ko else "Min r/D")
         self.washer_max_r_edit.setPlaceholderText("최대" if ko else "Max r/D")
-        self._washer_circ_lbl.setText("원주 분할 (≥6)" if ko else "Circ. divs (≥6)")
+        self._washer_circ_lbl.setText("원주 방향 분할 수 (≥6)" if ko else "Circ. divs (≥6)")
         self.washer_circ_divs_edit.setPlaceholderText("비우면 자동" if ko else "Blank = auto")
-        self._washer_layers_lbl.setText("와셔 층수" if ko else "Layers")
-        self._washer_width_lbl.setText("폭/반경 비" if ko else "Width / radius")
-        self.add_washer_button.setText("와셔 규칙 추가" if ko else "Add Washer")
+        self._washer_layers_lbl.setText("동심층 (와셔) 층수" if ko else "Washer layers")
+        self._washer_width_lbl.setText("폭 비율 (반지름 대비)" if ko else "Width / radius")
+        self.add_washer_button.setText("홀 동심층 규칙 추가" if ko else "Add Hole Washer")
 
         # Curvature
         self._curv_scope_lbl.setText("적용 범위" if ko else "Scope")
         with QSignalBlocker(self.curv_scope_combo):
-            self.curv_scope_combo.setItemText(0, "전역 (Global)" if ko else "Global (all)")
-            self.curv_scope_combo.setItemText(1, "지정 변 (Dim 1)" if ko else "Edges (Dim 1)")
-            self.curv_scope_combo.setItemText(2, "지정 면 (Dim 2)" if ko else "Faces (Dim 2)")
-        self._curv_tags_lbl.setText("형상 태그" if ko else "Entity tags")
+            self.curv_scope_combo.setItemText(0, "전체 모델 (Global)" if ko else "Global (all)")
+            self.curv_scope_combo.setItemText(1, "지정 모서리 (Dim 1)" if ko else "Edges (Dim 1)")
+            self.curv_scope_combo.setItemText(2, "대상 면 (Dim 2)" if ko else "Faces (Dim 2)")
+        self._curv_tags_lbl.setText("대상 면 ID (비우면 전체)" if ko else "Target IDs (blank = all)")
         self.curv_tags_edit.setPlaceholderText("예: 1, 2-4" if ko else "e.g. 1, 2-4")
-        self._curv_angle_lbl.setText("최대 각도 (°)" if ko else "Max angle (°)")
-        self._curv_elems_lbl.setText("원주 최소 요소" if ko else "Min elems/circle")
-        self._curv_chord_lbl.setText("현 오차비 δ/h" if ko else "Chord / h")
+        self._curv_angle_lbl.setText("최대 허용 각도 (°)" if ko else "Max angle (°)")
+        self._curv_elems_lbl.setText("원주 최소 요소 수" if ko else "Min elems / circle")
+        self._curv_chord_lbl.setText("현 오차비 δ/h" if ko else "Chord error δ/h")
         self.curv_chord_over_h_edit.setPlaceholderText("선택 입력" if ko else "Optional")
-        self.add_curv_button.setText("곡률 규칙 추가" if ko else "Add Curvature")
+        self.add_curv_button.setText("곡률 세분화 규칙 추가" if ko else "Add Curvature Rule")
 
         # Entity Sizing
-        self._ent_dim_lbl.setText("대상 차원" if ko else "Dimension")
+        self._ent_dim_lbl.setText("대상 유형" if ko else "Target kind")
         with QSignalBlocker(self.entity_dim_combo):
-            self.entity_dim_combo.setItemText(0, "2D 면 (Face)" if ko else "2D Face")
-            self.entity_dim_combo.setItemText(1, "3D 체적 (Solid)" if ko else "3D Volume")
-        self._ent_tags_lbl.setText("형상 태그" if ko else "Entity tags")
+            self.entity_dim_combo.setItemText(0, "2D 면 (Surface)" if ko else "2D Face")
+            self.entity_dim_combo.setItemText(1, "3D 파트 (Solid)" if ko else "3D Solid")
+        self._ent_tags_lbl.setText("대상 ID" if ko else "Target IDs")
         self.entity_tags_edit.setPlaceholderText("예: 1, 2" if ko else "e.g. 1, 2")
-        self._ent_hmax_lbl.setText("최대 크기 h_max/D" if ko else "h_max_rel")
-        self._ent_hmin_lbl.setText("최소 크기 h_min/D" if ko else "h_min_rel")
+        self._ent_hmax_lbl.setText("목표 요소 크기 h_max/D" if ko else "Target size h_max/D")
+        self._ent_hmin_lbl.setText("최소 크기 h_min/D" if ko else "Min size h_min/D")
         self.entity_h_min_edit.setPlaceholderText("선택 입력" if ko else "Optional")
-        self._ent_grad_lbl.setText("변화율 (gradation)" if ko else "Gradation")
+        self._ent_grad_lbl.setText("성장률 (Gradation)" if ko else "Growth rate")
         self.entity_gradation_edit.setPlaceholderText("선택 입력" if ko else "Optional")
-        self.add_entity_button.setText("형상 크기 규칙 추가" if ko else "Add Entity Sizing")
+        self.add_entity_button.setText("파트·면 크기 규칙 추가" if ko else "Add Local Size Rule")
 
         # Feature Protection
-        self.protection_enabled.setText("특징선·엔티티 보호 활성화" if ko else "Enable feature protection")
-        self._prot_angle_lbl.setText("특징 각도 (° < 180)" if ko else "Feature angle (°)")
-        self._prot_locked_lbl.setText("잠금 엔티티 (dim:tag)" if ko else "Locked (dim:tag)")
+        self.protection_enabled.setText("날카로운 모서리(Feature) 보존 사용" if ko else "Preserve sharp edges & entities")
+        self._prot_angle_lbl.setText("날카로운 모서리 각도 (° < 180)" if ko else "Feature angle (°)")
+        self._prot_locked_lbl.setText("고정할 형상 (차원:ID)" if ko else "Locked geometry (dim:ID)")
         self.protection_locked_edit.setPlaceholderText("예: 1:5, 2:3" if ko else "e.g. 1:5, 2:3")
-        self.apply_protection_button.setText("보호 설정 적용" if ko else "Apply Protection")
+        self.apply_protection_button.setText("형상 보존 적용" if ko else "Apply Guard")
         self.clear_protection_button.setText("해제" if ko else "Clear")
 
-        self.rules_label.setText("활성 메시 제어 목록" if ko else "Active mesh controls")
+        self.rules_label.setText("적용된 국부 크기 규칙" if ko else "Applied local sizing rules")
         self.rules_table.setHorizontalHeaderLabels(
-            ["유형", "대상", "매개변수"] if ko else ["Rule", "Target", "Parameters"]
+            ["규칙 유형", "적용 대상", "설정 값"] if ko else ["Rule", "Target", "Parameters"]
         )
         self.remove_selected_button.setText("선택 규칙 삭제" if ko else "Remove selected")
         self._refresh_table()
 
 
+class MeshParametersDialog(QDialog):
+    """Non-modal floating Mesh Parameters window hosting a roomy 2-column MeshControlsPanel."""
+
+    controls_changed = Signal(object)
+    applyAndPreviewRequested = Signal()
+
+    def __init__(self, parent: QWidget | None = None, *, language: str | None = None, theme_mode: str | None = None):
+        super().__init__(parent)
+        self.setObjectName("meshParametersDialog")
+        self.setModal(False)
+        self.resize(780, 480)
+        self.setMinimumSize(640, 410)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(6, 6, 6, 6)
+        root.setSpacing(6)
+
+        self.panel = MeshControlsPanel(self, language=language, theme_mode=theme_mode, layout_mode="dialog")
+        root.addWidget(self.panel, 1)
+
+        footer = QHBoxLayout()
+        footer.setContentsMargins(2, 0, 2, 0)
+        footer.setSpacing(6)
+        footer.addStretch(1)
+        self.apply_preview_button = QPushButton(self)
+        self.apply_preview_button.setObjectName("primaryAction")
+        self.close_button = QPushButton(self)
+        footer.addWidget(self.apply_preview_button)
+        footer.addWidget(self.close_button)
+        root.addLayout(footer)
+
+        self.panel.controls_changed.connect(self.controls_changed.emit)
+        self.apply_preview_button.clicked.connect(self._on_apply_preview)
+        self.close_button.clicked.connect(self.hide)
+        self.apply_theme_mode(self.panel.theme_mode)
+        self.apply_ui_language(self.panel.ui_language)
+        self.hide()
+
+    def _on_apply_preview(self) -> None:
+        self.applyAndPreviewRequested.emit()
+        parent = self.parentWidget()
+        panel = getattr(parent, "mesh_candidate_panel", None) if parent is not None else None
+        if panel is not None and panel.source.text().strip():
+            panel.generate()
+
+    def focus_tab(self, index: int) -> None:
+        if 0 <= index < self.panel.rule_tabs.count():
+            self.panel.rule_tabs.setCurrentIndex(index)
+
+    def apply_theme_mode(self, mode: str) -> None:
+        self.panel.apply_theme_mode(mode)
+        self.setStyleSheet(build_stylesheet(self.panel.theme_mode))
+
+    def apply_ui_language(self, lang: str) -> None:
+        self.panel.apply_ui_language(lang)
+        ko = self.panel.ui_language == "ko"
+        self.setWindowTitle("상세 메시 옵션 — CourantPrep 2026" if ko else "Mesh parameters — CourantPrep 2026")
+        self.apply_preview_button.setText("적용 후 미리보기" if ko else "Apply & preview")
+        self.close_button.setText("닫기" if ko else "Close")
+
+    def current_controls(self):
+        return self.panel.current_controls()
+
+    def to_dict(self) -> dict | None:
+        return self.panel.to_dict()
+
+    def set_controls(self, controls) -> None:
+        self.panel.set_controls(controls)
+
+    def __getattr__(self, name: str):
+        panel = self.__dict__.get("panel")
+        if panel is not None and hasattr(panel, name):
+            return getattr(panel, name)
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+
 class MeshControlsDock(QDockWidget):
-    """Right-side dock hosting MeshControlsPanel with full delegation."""
+    """Dock wrapper kept for backward compatibility; hosts MeshControlsPanel."""
 
     controls_changed = Signal(object)
 
     def __init__(self, parent: QWidget | None = None, *, language: str | None = None, theme_mode: str | None = None):
-        super().__init__("Mesh controls", parent)
+        super().__init__("Mesh parameters", parent)
         self.setObjectName("meshControlsDock")
         self.setMinimumWidth(160)
         self.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
@@ -827,7 +938,7 @@ class MeshControlsDock(QDockWidget):
 
     def apply_ui_language(self, lang: str) -> None:
         self.panel.apply_ui_language(lang)
-        self.setWindowTitle("메시 제어" if self.panel.ui_language == "ko" else "Mesh controls")
+        self.setWindowTitle("상세 메시 옵션" if self.panel.ui_language == "ko" else "Mesh parameters")
 
     def current_controls(self):
         return self.panel.current_controls()

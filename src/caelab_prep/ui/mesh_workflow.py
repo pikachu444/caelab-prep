@@ -1409,6 +1409,7 @@ class MeshCandidatePanel(QWidget):
     adopted = Signal(object)
     sessionEvent = Signal(dict)
     generationProgress = Signal(str, int, int)
+    candidateStateChanged = Signal()
     closeRequested = Signal()
 
     def __init__(
@@ -1670,12 +1671,12 @@ class MeshCandidatePanel(QWidget):
         self.general_controls_badge = QLabel(self.general_controls_widget)
         self.general_controls_badge.setObjectName("propertySubtitle")
         self.general_controls_badge.setWordWrap(True)
-        self.general_controls_edit_button = QPushButton("제어 편집…" if self._ko() else "Edit controls…", self.general_controls_widget)
+        self.general_controls_edit_button = QPushButton("상세 옵션…" if self._ko() else "Parameters…", self.general_controls_widget)
         self.general_controls_edit_button.clicked.connect(self._open_controls_dock)
         self.general_controls_edit_button.setVisible(hasattr(self._host, "open_mesh_controls"))
         ctrl_row.addWidget(self.general_controls_badge, 1)
         ctrl_row.addWidget(self.general_controls_edit_button)
-        form.addRow("메시 제어" if self._ko() else "Mesh controls", self.general_controls_widget)
+        form.addRow("상세 메시 옵션" if self._ko() else "Mesh parameters", self.general_controls_widget)
         self._general_controls_label = form.labelForField(self.general_controls_widget)
 
         # CAELab Mesher V3 specific controls
@@ -2112,7 +2113,7 @@ class MeshCandidatePanel(QWidget):
         except Exception:
             controls = None
         if controls is None:
-            self.general_controls_badge.setText("기본 크기 제어 (규칙 없음)" if ko else "Default sizing (0 rules)")
+            self.general_controls_badge.setText("전역 기준 크기 사용 (국부 규칙 없음)" if ko else "Global size only (0 local rules)")
             return
         n_rules = (
             len(controls.edge_divisions)
@@ -2122,7 +2123,7 @@ class MeshCandidatePanel(QWidget):
             + (1 if controls.protection is not None else 0)
         )
         self.general_controls_badge.setText(
-            f"활성 제어 규칙 {n_rules}개" if ko else f"{n_rules} control rule(s) active"
+            f"적용된 국부 크기 규칙 {n_rules}건" if ko else f"{n_rules} local sizing rule(s) active"
         )
 
     def _ko(self) -> bool:
@@ -2352,8 +2353,8 @@ class MeshCandidatePanel(QWidget):
         self._general_order_msh_label.setText("요소 차수 · 형식" if ko else "Order · MSH")
         self._general_sizing_label.setText("무차원 크기" if ko else "Relative sizing")
         self._general_criteria_label.setText("품질 기준 프로파일" if ko else "Criteria profile")
-        self._general_controls_label.setText("메시 제어" if ko else "Mesh controls")
-        self.general_controls_edit_button.setText("제어 편집…" if ko else "Edit controls…")
+        self._general_controls_label.setText("상세 메시 옵션" if ko else "Mesh parameters")
+        self.general_controls_edit_button.setText("상세 옵션…" if ko else "Parameters…")
         self.refresh_controls_badge()
         self._general_seed_label.setText("난수 시드" if ko else "Seed")
         self._toggle_advanced(self.advanced_toggle.isChecked())
@@ -2829,6 +2830,7 @@ class MeshCandidatePanel(QWidget):
         self.layers.setVisible(hex_layers)
         self.form.labelForField(self.layers).setVisible(hex_layers)
         self._sync_geometry()
+        self.candidateStateChanged.emit()
         if ko:
             if general:
                 self.pick_hint.setText("3D 미리보기에서 파트를 클릭해 강조하고 단면 절단·요소 계열 색상을 확인하세요.")
@@ -3073,6 +3075,7 @@ class MeshCandidatePanel(QWidget):
             self.error.setText(_format_v3_failure(error, ko=self._ko()))
         else:
             self.error.setText(str(error))
+        self.candidateStateChanged.emit()
 
     def _candidate_element_kind(self) -> str | None:
         if self.candidate is not None:
@@ -3217,6 +3220,7 @@ class MeshCandidatePanel(QWidget):
             for widget in (self.dimension, self.policy, self.local_size, self.length, self.replace):
                 widget.setEnabled(False)
         self._sync_geometry()
+        self.candidateStateChanged.emit()
 
     def _start(self, function):
         if self._start_hook is not None:
@@ -3818,6 +3822,7 @@ class MeshCandidatePanel(QWidget):
             self._presenting = False
         self._update_timestep_notice()
         self._sync_adoption()
+        self.candidateStateChanged.emit()
 
     def _present_candidate(self, candidate):
         from ..adapters.mesher_v3.native_export import MeshResult
@@ -4501,15 +4506,15 @@ class MeshCandidateDialog(QDialog):
         split = QSplitter(self)
         layout.addWidget(split, 1)
 
-        self.viewport = None
+        viewport = None
         self.inspection_bar = None
         if enable_viewport:
             from .viewport import MeshViewport
-            self.viewport = MeshViewport(self)
+            viewport = MeshViewport(self)
             if theme == "dark":
-                self.viewport.set_theme_mode("dark")
+                viewport.set_theme_mode("dark")
             self.inspection_bar = ViewportInspectionBar(
-                self.viewport,
+                viewport,
                 self,
                 language=ui_language,
                 theme_mode=theme,
@@ -4519,13 +4524,13 @@ class MeshCandidateDialog(QDialog):
             viewport_col.setContentsMargins(0, 0, 0, 0)
             viewport_col.setSpacing(0)
             viewport_col.addWidget(self.inspection_bar)
-            viewport_col.addWidget(self.viewport, 1)
+            viewport_col.addWidget(viewport, 1)
             split.addWidget(viewport_host)
 
         self.mesh_candidate_panel = MeshCandidatePanel(
             session,
             self,
-            viewport=self.viewport,
+            viewport=viewport,
             host=parent,
             backend=backend,
             language=ui_language,
@@ -4540,9 +4545,9 @@ class MeshCandidateDialog(QDialog):
         self.mesh_candidate_panel._accept_callback = self.accept
         self.mesh_candidate_panel._reject_callback = lambda: super(MeshCandidateDialog, self).reject()
 
-        if self.viewport is not None:
-            self.viewport.diagnostic.connect(self.mesh_candidate_panel._show_error)
-            self.viewport.entityPicked.connect(self.mesh_candidate_panel.pick_entity)
+        if viewport is not None:
+            viewport.diagnostic.connect(self.mesh_candidate_panel._show_error)
+            viewport.entityPicked.connect(self.mesh_candidate_panel.pick_entity)
 
         self.mesh_candidate_panel.adopted.connect(self.adopted.emit)
         self.mesh_candidate_panel.sessionEvent.connect(self.sessionEvent.emit)
@@ -4556,6 +4561,14 @@ class MeshCandidateDialog(QDialog):
 
         if theme == "dark" or theme_mode is not None or ui_language == "ko":
             self.apply_theme_mode(theme)
+
+    @property
+    def viewport(self):
+        return self.mesh_candidate_panel.viewport
+
+    @viewport.setter
+    def viewport(self, value) -> None:
+        self.mesh_candidate_panel.viewport = value
 
     def __getattr__(self, name: str):
         panel = self.__dict__.get("mesh_candidate_panel")
@@ -4607,8 +4620,9 @@ class MeshCandidateDialog(QDialog):
             event.ignore()
             self.reject()
         else:
-            if self.viewport is not None:
-                self.viewport.shutdown()
+            vp = self.viewport
+            if vp is not None and hasattr(vp, "shutdown"):
+                vp.shutdown()
             super().closeEvent(event)
 
 
@@ -4793,6 +4807,9 @@ class MeshWorkflow(QObject):
                 if getattr(self.host, "ui_language", "en") == "ko"
                 else "Create or open a model, then create its material and section first."
             )
+            return
+        if hasattr(self.host, "open_mesh_micro_panel"):
+            self.host.open_mesh_micro_panel(source_kind="general_mesher")
             return
         if hasattr(self.host, "open_mesh_candidate_dock"):
             self.host.open_mesh_candidate_dock(source_kind="general_mesher")

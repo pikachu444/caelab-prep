@@ -8,10 +8,12 @@ from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDialog,
     QDockWidget,
     QFormLayout,
     QFrame,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QPushButton,
@@ -275,7 +277,7 @@ class QualityRepairPanel(QWidget):
         self.elements_table = QTableWidget(0, 4, self)
         self.elements_table.verticalHeader().hide()
         self.elements_table.verticalHeader().setDefaultSectionSize(tokens["row_height"])
-        self.elements_table.horizontalHeader().setStretchLastSection(True)
+        self.elements_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.elements_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.elements_table.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
         self.elements_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -500,12 +502,12 @@ class QualityRepairPanel(QWidget):
                 self.before_after_label.setText(
                     f"현재 상태: 품질지수 {qidx:.3f} · 불합격 {off:,}개 · 최소 SJ {sj_min:.4f} · 최소 SICN {sicn_min:.4f}"
                 )
-                self.accepted_ops_label.setText("수정 실행 전입니다. 전체 개선 또는 캐비티 재구성을 실행하세요.")
+                self.accepted_ops_label.setText("수정 실행 전입니다. 전체 불량 요소 자동 개선 또는 선택 주변 재메시를 실행하세요.")
             else:
                 self.before_after_label.setText(
                     f"Current: QI {qidx:.3f} · fail {off:,} · min SJ {sj_min:.4f} · min SICN {sicn_min:.4f}"
                 )
-                self.accepted_ops_label.setText("Ready. Run Fix Quality or Reconstruct Cavity.")
+                self.accepted_ops_label.setText("Ready. Run Auto-Repair Failing Elements or Local Remesh Around Selection.")
 
     def _populate_eval_table(self, ev: dict) -> None:
         ko = self._ko()
@@ -527,7 +529,6 @@ class QualityRepairPanel(QWidget):
                     cell_item = QTableWidgetItem(val)
                     cell_item.setData(Qt.ItemDataRole.UserRole, ui_id)
                     self.elements_table.setItem(r_idx, c_idx, cell_item)
-            self.elements_table.resizeColumnsToContents()
         finally:
             self.elements_table.blockSignals(False)
 
@@ -540,9 +541,9 @@ class QualityRepairPanel(QWidget):
                 return [self._row_for_ui_id(eid) for eid in ids]
             if required:
                 raise ValueError(
-                    "캐비티 재구성에는 시드 요소 ID(예: 1, 2)를 입력하거나 표에서 요소를 선택해야 합니다."
+                    "선택 주변 재메시에는 대상 요소 ID(예: 1, 2)를 입력하거나 표에서 요소를 선택해야 합니다."
                     if self._ko()
-                    else "Enter seed element ID(s) or select rows in the table for cavity reconstruction."
+                    else "Enter target element ID(s) or select rows in the table for local remeshing."
                 )
             return None
         ui_ids = parse_tag_list(raw)
@@ -668,9 +669,9 @@ class QualityRepairPanel(QWidget):
 
         if self._complex is None:
             msg = (
-                "캐비티 재구성을 실행할 Tet4 사면체 메시가 없습니다."
+                "선택 주변 재메시를 실행할 Tet4 사면체 메시가 없습니다."
                 if self._ko()
-                else "No Tet4 tetrahedral mesh loaded for reconstruct_cavity."
+                else "No Tet4 tetrahedral mesh loaded for local remeshing."
             )
             self.error_label.setText(msg)
             return None
@@ -760,21 +761,21 @@ class QualityRepairPanel(QWidget):
         self._thresholds_lbl.setText("임계값" if ko else "Thresholds")
         self._update_thresholds_text()
 
-        self._seeds_lbl.setText("대상·시드 요소" if ko else "Seed elements")
+        self._seeds_lbl.setText("대상 요소 ID" if ko else "Target elements")
         self.seed_elements_edit.setPlaceholderText("비우면 전체 불합격 요소 (예: 1, 3-5)" if ko else "Blank = all failing (e.g. 1, 3-5)")
-        self._params_lbl.setText("캐비티·예산" if ko else "Cavity · Budget")
-        self._rings_cap.setText("링(rings)" if ko else "Rings")
-        self._work_cap.setText("작업량" if ko else "Budget")
+        self._params_lbl.setText("재메시 범위 · 반복" if ko else "Remesh Scope · Limit")
+        self._rings_cap.setText("주변 확장 층 (Ring)" if ko else "Expansion rings")
+        self._work_cap.setText("최대 반복 횟수" if ko else "Max iterations")
 
-        self.allow_flips_check.setText("플립 허용" if ko else "Allow flips")
-        self.allow_smoothing_check.setText("스무딩 허용" if ko else "Allow smoothing")
-        self.allow_insertion_check.setText("절점 삽입" if ko else "Allow insertion")
+        self.allow_flips_check.setText("위상 플립 허용" if ko else "Allow flips")
+        self.allow_smoothing_check.setText("절점 스무딩 허용" if ko else "Allow smoothing")
+        self.allow_insertion_check.setText("절점 삽입 허용" if ko else "Allow insertion")
 
-        self.inspect_button.setText("검사/새로고침" if ko else "Inspect / Refresh")
-        self.highlight_button.setText("문제 요소 3D 강조" if ko else "Highlight failing")
-        self.use_selected_button.setText("선택→시드" if ko else "Use selected")
-        self.fix_quality_button.setText("전체 품질 개선" if ko else "Fix Quality")
-        self.reconstruct_cavity_button.setText("캐비티 재구성" if ko else "Reconstruct Cavity")
+        self.inspect_button.setText("검사 / 새로고침" if ko else "Inspect / Refresh")
+        self.highlight_button.setText("불량 요소 3D 강조" if ko else "Highlight failing")
+        self.use_selected_button.setText("선택 → 대상 입력" if ko else "Use selected")
+        self.fix_quality_button.setText("전체 불량 요소 자동 개선" if ko else "Auto-Repair Failing Elements")
+        self.reconstruct_cavity_button.setText("선택 주변 재메시" if ko else "Local Remesh")
 
         self.stats_title.setText("개선 전·후 품질 통계" if ko else "Before / After quality statistics")
         self.table_label.setText("최저 품질 · 불합격 사면체 요소" if ko else "Worst / failing tetrahedral elements")
@@ -790,8 +791,73 @@ class QualityRepairPanel(QWidget):
             self._present_empty_state("empty")
 
 
+class QualityRepairDialog(QDialog):
+    """Non-modal floating Quality Check & Auto-Repair dialog hosting QualityRepairPanel."""
+
+    repairApplied = Signal(object)
+
+    def __init__(
+        self,
+        session=None,
+        parent: QWidget | None = None,
+        *,
+        viewport=None,
+        host=None,
+        language: str | None = None,
+        theme_mode: str | None = None,
+    ):
+        super().__init__(parent)
+        self.setObjectName("qualityRepairDialog")
+        self.setModal(False)
+        self.resize(600, 560)
+        self.setMinimumSize(500, 440)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(6, 6, 6, 6)
+        root.setSpacing(6)
+
+        self.panel = QualityRepairPanel(
+            session,
+            self,
+            viewport=viewport,
+            host=host,
+            language=language,
+            theme_mode=theme_mode,
+        )
+        root.addWidget(self.panel, 1)
+
+        footer = QHBoxLayout()
+        footer.setContentsMargins(2, 0, 2, 0)
+        footer.addStretch(1)
+        self.close_button = QPushButton(self)
+        self.close_button.clicked.connect(self.hide)
+        footer.addWidget(self.close_button)
+        root.addLayout(footer)
+
+        self.panel.repairApplied.connect(self.repairApplied.emit)
+        self.apply_theme_mode(self.panel.theme_mode)
+        self.apply_ui_language(self.panel.ui_language)
+        self.hide()
+
+    def apply_theme_mode(self, mode: str) -> None:
+        self.panel.apply_theme_mode(mode)
+        self.setStyleSheet(build_stylesheet(self.panel.theme_mode))
+
+    def apply_ui_language(self, lang: str) -> None:
+        self.panel.apply_ui_language(lang)
+        ko = self.panel.ui_language == "ko"
+        self.setWindowTitle("품질 검사 · 자동 개선 — CourantPrep 2026" if ko else "Quality check & repair — CourantPrep 2026")
+        self.close_button.setText("닫기" if ko else "Close")
+
+    def __getattr__(self, name: str):
+        panel = self.__dict__.get("panel")
+        if panel is not None and hasattr(panel, name):
+            return getattr(panel, name)
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+
 class QualityRepairDock(QDockWidget):
-    """Right-side dock hosting QualityRepairPanel with full delegation."""
+    """Dock wrapper kept for backward compatibility; hosts QualityRepairPanel."""
 
     repairApplied = Signal(object)
 
@@ -826,7 +892,7 @@ class QualityRepairDock(QDockWidget):
 
     def apply_ui_language(self, lang: str) -> None:
         self.panel.apply_ui_language(lang)
-        self.setWindowTitle("품질 개선 · 재구성" if self.panel.ui_language == "ko" else "Quality & repair")
+        self.setWindowTitle("품질 검사 · 자동 개선" if self.panel.ui_language == "ko" else "Quality & repair")
 
     def __getattr__(self, name: str):
         panel = self.__dict__.get("panel")

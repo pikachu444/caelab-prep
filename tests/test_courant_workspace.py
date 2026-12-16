@@ -139,7 +139,7 @@ def test_first_launch_maximizes_and_valid_geometry_is_restored(tmp_path):
 
 
 def test_beidprep_resizes_after_show_and_preserves_manual_dock_widths():
-    window, _ = model_window()
+    window, _ = model_window(presentation="beidprep")
     window._allow_close = True
     window.setWindowState(Qt.WindowState.WindowNoState)
     window.resize(960, 640); window.show(); QApplication.processEvents()
@@ -163,12 +163,36 @@ def test_beidprep_resizes_after_show_and_preserves_manual_dock_widths():
     window.close()
 
 
+def test_default_stacked_workspace_maximizes_viewport_and_switches_inspector_layout():
+    window, _ = model_window()
+    window._allow_close = True
+    window.setWindowState(Qt.WindowState.WindowNoState)
+    window.resize(1440, 900); window.show(); QApplication.processEvents()
+    assert window.properties_dock.geometry().top() >= window.model_dock.geometry().bottom() - 2
+    assert abs(window.properties_dock.geometry().left() - window.model_dock.geometry().left()) <= 2
+    assert window.viewport_frame.width() >= .72 * window.width()
+
+    window.set_inspector_layout("beside")
+    QApplication.processEvents()
+    assert window.properties_dock.geometry().left() > window.model_dock.geometry().left()
+
+    window.set_inspector_layout("floating")
+    QApplication.processEvents()
+    assert window.properties_dock.isFloating()
+
+    window.set_inspector_layout("below")
+    QApplication.processEvents()
+    assert not window.properties_dock.isFloating()
+    assert window.properties_dock.geometry().top() >= window.model_dock.geometry().bottom() - 2
+    window.close()
+
+
 def test_old_dock_state_resets_but_current_manual_layout_restores(tmp_path):
     settings = QSettings(str(tmp_path / "dock-version.ini"), QSettings.Format.IniFormat)
     first = MainWindow(enable_viewport=False, settings=settings)
     first.setWindowState(Qt.WindowState.WindowNoState)
     first.show(); first.resize(1440, 900); QApplication.processEvents()
-    first.resizeDocks([first.model_dock, first.properties_dock], [350, 400], Qt.Orientation.Horizontal)
+    first.resizeDocks([first.model_dock], [350], Qt.Orientation.Horizontal)
     QApplication.processEvents()
     geometry, old, current = (
         first.saveGeometry(),
@@ -180,14 +204,14 @@ def test_old_dock_state_resets_but_current_manual_layout_restores(tmp_path):
     settings.setValue("windowState", old)
     reset = MainWindow(enable_viewport=False, settings=settings)
     reset.show(); reset.resize(1440, 900); QApplication.processEvents()
-    assert reset._automatic_sidebar and reset.viewport_frame.width() >= reset.width() * .64
+    assert reset._automatic_sidebar and reset.viewport_frame.width() >= reset.width() * .72
     reset.close()
     settings.setValue("windowGeometry", geometry)
     settings.setValue("windowState", current)
     restored = MainWindow(enable_viewport=False, settings=settings)
     restored.resize(1440, 900); restored.show(); QApplication.processEvents()
     assert not restored._automatic_sidebar
-    assert restored.model_dock.width() == 350 and restored.properties_dock.width() == 400
+    assert restored.model_dock.width() == 350
     restored.close()
 
 
