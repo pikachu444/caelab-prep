@@ -1507,10 +1507,7 @@ class MeshCandidateDialog(QDialog):
         right_split.setObjectName("meshCandidateRightSplit")
         panel_layout.addWidget(right_split, 1)
 
-        param_scroll = QScrollArea(right_split)
-        param_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        param_scroll.setWidgetResizable(True)
-        param_widget = QWidget()
+        param_widget = QWidget(right_split)
         form_layout = QVBoxLayout(param_widget)
         form_layout.setContentsMargins(0, 2, 4, 4)
         form_layout.setSpacing(6)
@@ -1826,8 +1823,7 @@ class MeshCandidateDialog(QDialog):
         self.open_button.clicked.connect(self.open_candidate)
         form_layout.addWidget(self.open_button)
         form_layout.addStretch(1)
-        param_scroll.setWidget(param_widget)
-        right_split.addWidget(param_scroll)
+        right_split.addWidget(param_widget)
 
         # Keep Generate/Cancel action bar always visible between top parameters and bottom results
         gen_bar = QWidget(panel)
