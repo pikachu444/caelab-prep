@@ -1509,8 +1509,8 @@ class ViewportInspectionBar(QFrame):
         self._chips: list[tuple[str, QFrame, QFrame, QLabel]] = []
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(8, 3, 8, 3)
-        outer.setSpacing(3)
+        outer.setContentsMargins(8, 2, 8, 2)
+        outer.setSpacing(2)
 
         self._controls_container = QWidget(self)
         self._controls_container.setObjectName("inspectionControlsRow")
@@ -1524,27 +1524,33 @@ class ViewportInspectionBar(QFrame):
         self._section_controls = QWidget(self._controls_container)
         section_row = QHBoxLayout(self._section_controls)
         section_row.setContentsMargins(0, 0, 0, 0)
-        section_row.setSpacing(2)
+        section_row.setSpacing(4)
 
         self.section_label = QLabel(self._section_controls)
         self.section_label.setObjectName("propertyLabel")
         section_row.addWidget(self.section_label)
 
+        axis_segment = QWidget(self._section_controls)
+        axis_row = QHBoxLayout(axis_segment)
+        axis_row.setContentsMargins(0, 0, 0, 0)
+        axis_row.setSpacing(0)
         self.axis_group = QButtonGroup(self)
         self.axis_group.setExclusive(True)
         self.axis_buttons: dict[str, QToolButton] = {}
-        for key, obj_name in (
-            ("off", "sliceAxisOff"),
-            ("x", "sliceAxisX"),
-            ("y", "sliceAxisY"),
-            ("z", "sliceAxisZ"),
+        for key, obj_name, seg in (
+            ("off", "sliceAxisOff", "first"),
+            ("x", "sliceAxisX", "mid"),
+            ("y", "sliceAxisY", "mid"),
+            ("z", "sliceAxisZ", "last"),
         ):
-            btn = QToolButton(self._section_controls)
+            btn = QToolButton(axis_segment)
             btn.setObjectName(obj_name)
+            btn.setProperty("segmented", seg)
             btn.setCheckable(True)
             self.axis_group.addButton(btn)
             self.axis_buttons[key] = btn
-            section_row.addWidget(btn)
+            axis_row.addWidget(btn)
+        section_row.addWidget(axis_segment)
         self.axis_buttons["off"].setChecked(True)
 
         self.slice_slider = QSlider(Qt.Orientation.Horizontal, self._section_controls)
@@ -1582,19 +1588,25 @@ class ViewportInspectionBar(QFrame):
         self.color_label.setObjectName("propertyLabel")
         color_row.addWidget(self.color_label)
 
+        color_segment = QWidget(self._color_controls)
+        color_seg_row = QHBoxLayout(color_segment)
+        color_seg_row.setContentsMargins(0, 0, 0, 0)
+        color_seg_row.setSpacing(0)
         self.color_group = QButtonGroup(self)
         self.color_group.setExclusive(True)
         self.color_buttons: dict[str, QToolButton] = {}
-        for key, obj_name in (
-            ("part", "colorModePart"),
-            ("element_family", "colorModeElementFamily"),
+        for key, obj_name, seg in (
+            ("part", "colorModePart", "first"),
+            ("element_family", "colorModeElementFamily", "last"),
         ):
-            btn = QToolButton(self._color_controls)
+            btn = QToolButton(color_segment)
             btn.setObjectName(obj_name)
+            btn.setProperty("segmented", seg)
             btn.setCheckable(True)
             self.color_group.addButton(btn)
             self.color_buttons[key] = btn
-            color_row.addWidget(btn)
+            color_seg_row.addWidget(btn)
+        color_row.addWidget(color_segment)
         self.color_buttons["part"].setChecked(True)
         self._controls_layout.addWidget(self._color_controls)
 
@@ -1649,7 +1661,7 @@ class ViewportInspectionBar(QFrame):
             grp.resize(sh)
         outer_m = self.layout().contentsMargins()
         avail_w = max(160, self.width() - outer_m.left() - outer_m.right())
-        needed_h = max(24, self._controls_layout.heightForWidth(avail_w))
+        needed_h = max(22, self._controls_layout.heightForWidth(avail_w))
         if self._controls_container.height() != needed_h or self._controls_container.minimumHeight() != needed_h:
             self._controls_container.setFixedHeight(needed_h)
         self._controls_layout.invalidate()

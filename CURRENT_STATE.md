@@ -1,5 +1,13 @@
 # 현재 구현과 남은 작업
 
+## Phase UI-1 + Phase UI-2 (`[PREP-UI-01]` [#110](https://github.com/pikachu444/caelab-prep/issues/110)) 공학용 크롬·다크 기본 테마·8모드 리본·CalculiX GUI 내보내기 — 2026-12-16
+
+- **기본 다크 테마 및 공유 설정 영속성 (`ui/main_window.py`)**: `CAELAB_THEME_MODE` 환경변수와 저장된 설정이 없을 때 독립 `caelab-prep` 기본 테마를 `"dark"`로 전환하고, `&보기 → 다크 테마` 토글 및 `("CAELAB", "WorkbenchUI")`·앱 설정 영속성(CLI `--settings-file` 격리 유지)을 연결했습니다.
+- **밀도 높은 공학용 디자인 토큰 및 3열 표 형식 속성 편집기 (`ui/design/tokens.py`, `appearance.py`, `reference_profiles.py`, `widgets/properties.py`)**: `1px` 경계·`2px` 곡률(`0px` 탭 본문/트리/표 셀), 다크 입력 배경 `#151b23` 대비, SVG 체크마크 기반 `QCheckBox::indicator`·`QComboBox::down-arrow` 프레임, 3px 스플리터, 그리고 `beidprep` `property_mode="columns"` 전환 및 `[tabular="true"]` 22px `항목 | 값 | 단위` 표 형식 그리드를 적용했습니다.
+- **`MeshCandidateDialog` 수직 분할 및 품질 표 잘림 해소 (`ui/mesh_workflow.py`)**: `#meshModeTabs` 하단 기준선, 상단 스크롤 파라미터(`h/D·δ/h·변화율` 1행 압축, 1열 정렬 체크박스, CAD 경로 시작 커서·툴팁, `#primaryAction` 생성 버튼)와 하단 비잘림 결과·채택 창(통합 `#candidateMetricsReadout` + 병렬 솔버 게이트 배지, `quality` 표 20px 행/최소 높이 96px)으로 분리했습니다.
+- **8모드 상단 리본 및 `export-calculix` GUI 연결 (`ui/native_commands.py`, `prep_workspace.py`, `viewport.py`)**: `documentToolbar` 우측 `QTabBar#prepModeTabs`(8모드 한/영 전환)와 1행 `QToolBar#prepContextBar` 2단 헤더(`<= 64px`)를 구성하고, `내보내기·검증`에 `write_calculix_mesh_include` 기반 `CalculiX 메시(.inp) 내보내기…`(빈 모델 안내 포함) 및 세그먼트 토글 `ViewportInspectionBar`를 연결했습니다.
+- **회귀 시험 및 CI 등록**: `tests/test_prep_ribbon_and_chrome_ui.py`를 작성하고 [CI 워크플로](.github/workflows/prep-tests.yml) `qt-document` 잡에 등록했습니다.
+
 ## Track 2 (`[PREP-TRACK2]` [#107](https://github.com/pikachu444/caelab-prep/issues/107)) 범용 CAD 메셔 Phase 1–3 통합 및 GUI/UX 개선 — 2026-12-16
 
 - **`caelab_prep.application.general_mesher` 신설**: 공개 `caelab-mesher` Phase 1–3(`MeshRequest`, `read_msh_package`, `reopen_report`)를 호출하는 `GeneralMeshOptions`, `GeneralMesherCandidate`, `generate_general_mesh_candidate` 계약을 추가해 `Tri3`·`Quad4`·`Tet4`·`Hex8`·`Wedge6`·`Tri6`·`Quad8`·`Tet10`·`Hex20`·`Wedge15` 전 10종 물리 계열과 `MSH 2.2` 사이드카·`CalculiX` 포함 변환·`PrepSession` 채택/Undo/솔버 게이트를 연결했습니다(`_PYRAMID_TYPES` 차단 유지).

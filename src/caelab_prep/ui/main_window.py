@@ -16,12 +16,33 @@ from .shell import FileTask as _FileTask
 from .viewport import ensure_windows_offscreen_fonts
 
 
-def _resolve_theme_mode(theme_mode: str | None) -> str:
+def _shared_ui_settings() -> QSettings:
+    override = os.environ.get("CAELAB_UI_SETTINGS_PATH", "").strip()
+    if override:
+        return QSettings(override, QSettings.Format.IniFormat)
+    return QSettings(QSettings.defaultFormat(), QSettings.UserScope, "CAELAB", "WorkbenchUI")
+
+
+def _resolve_theme_mode(theme_mode: str | None, *, settings=None, isolated: bool = False) -> str:
     if theme_mode is not None:
         return "dark" if str(theme_mode).strip().lower() == "dark" else "light"
-    if os.environ.get("CAELAB_THEME_MODE", "").strip().lower() == "dark":
-        return "dark"
-    return "light"
+    env_mode = os.environ.get("CAELAB_THEME_MODE", "").strip().lower()
+    if env_mode in ("dark", "light"):
+        return env_mode
+    if settings is not None and settings.contains("theme/mode"):
+        saved = str(settings.value("theme/mode", "") or "").strip().lower()
+        if saved in ("dark", "light"):
+            return saved
+    if not isolated and not os.environ.get("PYTEST_CURRENT_TEST"):
+        try:
+            shared = _shared_ui_settings()
+            if shared.contains("theme/mode"):
+                saved = str(shared.value("theme/mode", "") or "").strip().lower()
+                if saved in ("dark", "light"):
+                    return saved
+        except Exception:
+            pass
+    return "dark"
 
 
 def _resolve_ui_language(ui_language: str | None) -> str:
@@ -50,6 +71,7 @@ _KO_ACTION_LABELS = {
     "file.save_as": "다른 이름으로 프로젝트 저장…",
     "file.export": "Radioss 덱 내보내기…",
     "file.export_solver": "Starter 및 Engine 내보내기…",
+    "file.export_calculix": "CalculiX 메시(.inp) 내보내기…",
     "file.close": "종료",
     "edit.undo": "실행 취소",
     "edit.redo": "다시 실행",
@@ -105,6 +127,48 @@ _KO_COMMAND_BUTTONS = {
     "Conditions": ("조건", "조건 명령"),
 }
 
+_RIBBON_ICON_TEXT = {
+    "file.new": ("New", "새 모델"),
+    "file.open_project": ("Open project", "프로젝트 열기"),
+    "model.sources": ("Sources / RAD", "소스 / RAD"),
+    "file.save_as": ("Save as", "다른 이름 저장"),
+    "file.export_solver": ("Starter+Engine", "Starter·Engine"),
+    "file.export_calculix": ("CalculiX (.inp)", "CalculiX (.inp)"),
+    "edit.undo": ("Undo", "실행 취소"),
+    "edit.redo": ("Redo", "다시 실행"),
+    "edit.reload": ("Reload", "다시 읽기"),
+    "mesh.import": ("Import mesh", "외부 메시"),
+    "mesh.general_mesher": ("General CAD", "범용 CAD 메시"),
+    "mesh.candidate": ("Candidate", "후보 검토"),
+    "mesh.structured_builder": ("Structured", "구조화 메시"),
+    "mesh.geometry_features": ("Features", "형상 특징선"),
+    "mesh.move_nodes": ("Move nodes", "절점 이동"),
+    "mesh.merge_nodes": ("Merge nodes", "절점 병합"),
+    "mesh.flip_shell_normals": ("Flip normals", "셸 법선 반전"),
+    "mesh.split_triangle_edge": ("Split edge", "삼각형 변 분할"),
+    "mesh.delete_elements": ("Delete elems", "요소 삭제"),
+    "mesh.reassign_parts": ("Reassign PART", "PART 변경"),
+    "mesh.replace_prepared": ("Replace mesh", "메시 교체"),
+    "model.analysis_cases": ("Cases", "해석 케이스"),
+}
+
+_MODELING_ICON_TEXT = {
+    "material.create": ("Material", "재료 생성"),
+    "material.law2.create": ("LAW2 Plastic", "LAW2 소성"),
+    "section.create": ("Shell prop", "셸 단면"),
+    "solid_section.create": ("Solid prop", "솔리드 단면"),
+    "coordinate_system.create": ("Coord sys", "좌표계"),
+    "curve.create": ("Curve", "하중 곡선"),
+    "group.create": ("Node set", "절점 집합"),
+    "element_group.create": ("Elem set", "요소 집합"),
+    "surface.create": ("Surface", "셸 표면"),
+    "constraint.create": ("Constraint", "경계 조건"),
+    "load.create": ("Load", "절점 하중"),
+    "velocity.create": ("Velocity", "초기 속도"),
+    "contact.create": ("TYPE7 Contact", "TYPE7 접촉"),
+    "part.assign": ("Assign mat/prop", "재료·단면 할당"),
+}
+
 
 class MainWindow(PrepController, PrepWorkspace, QMainWindow):
     """One native document window; model ownership remains in PrepSession."""
@@ -119,7 +183,13 @@ class MainWindow(PrepController, PrepWorkspace, QMainWindow):
         ensure_windows_offscreen_fonts()
         super().__init__()
         self.presentation = presentation
-        self.theme_mode = _resolve_theme_mode(theme_mode)
+        self._isolated_settings = settings is not None
+        self._settings = settings if settings is not None else QSettings("CAELab", "Prep" + ("-" + presentation if presentation else ""))
+        self.theme_mode = _resolve_theme_mode(
+            theme_mode,
+            settings=self._settings if (self._isolated_settings or not os.environ.get("PYTEST_CURRENT_TEST")) else None,
+            isolated=self._isolated_settings,
+        )
         self.ui_language = _resolve_ui_language(ui_language)
         self._live_control = None
         if session is None:
@@ -128,13 +198,16 @@ class MainWindow(PrepController, PrepWorkspace, QMainWindow):
         self.initialize_controller(
             session, file_dialog=lambda: QFileDialog, message_box=lambda: QMessageBox,
             task_factory=lambda *args, **kwargs: _FileTask(*args, **kwargs))
-        self._settings = settings if settings is not None else QSettings("CAELab", "Prep" + ("-" + presentation if presentation else ""))
         self._register_commands()
         self._en_modeling_labels = {key: act.text() for key, act in self.modeling.actions.items()}
         from .reference_workspace import _edit_action, configure_native
         self.edit_properties_action = _edit_action(self)
         self.build_workspace(enable_viewport=enable_viewport)
-        configure_native(self, presentation or "beidprep", native_commands=presentation in (None, "beidprep"))
+        native_commands = presentation in (None, "beidprep")
+        configure_native(self, presentation or "beidprep", native_commands=native_commands)
+        if not native_commands and hasattr(self, "prep_context_bar"):
+            self.removeToolBar(self.prep_context_bar)
+            self.prep_context_bar.hide()
         self._en_dock_titles = (
             self.model_dock.windowTitle(),
             self.properties_dock.windowTitle(),
@@ -173,10 +246,11 @@ class MainWindow(PrepController, PrepWorkspace, QMainWindow):
         self.stop_live_action = menu.addAction("Stop live control", self.stop_live_ipc)
         self.stop_live_action.setEnabled(False)
         self.refresh_document(rebuild_viewport=bool(self._summary().get("document_id")))
-        if self.theme_mode == "dark":
-            self.apply_theme_mode("dark")
+        self.apply_theme_mode(self.theme_mode)
         if self.ui_language == "ko":
             self.apply_ui_language("ko")
+        else:
+            self._sync_ribbon_texts(ko=False)
 
     def _refresh_actions(self, summary=None):
         super()._refresh_actions(summary)
@@ -185,6 +259,7 @@ class MainWindow(PrepController, PrepWorkspace, QMainWindow):
         editable = not self._busy and not self._replacement_conflict
         self.mesh_workflow.general_mesh_action.setEnabled(loaded and editable)
         self.mesh_workflow.structured_mesh_action.setEnabled(loaded and editable)
+        self.mesh_workflow.export_calculix_action.setEnabled(loaded and editable)
 
     def _compose_window_stylesheet(self) -> str:
         adapter_key = self.presentation or "beidprep"
@@ -200,9 +275,22 @@ class MainWindow(PrepController, PrepWorkspace, QMainWindow):
             qss += "\nQWidget { font-family: 'Malgun Gothic', 'Segoe UI'; }\n"
         return qss
 
-    def apply_theme_mode(self, mode: str) -> None:
+    def apply_theme_mode(self, mode: str, *, persist: bool = False) -> None:
         target = "dark" if str(mode).strip().lower() == "dark" else "light"
         self.theme_mode = target
+        if persist:
+            if self._isolated_settings:
+                self._settings.setValue("theme/mode", target)
+                self._settings.sync()
+            elif not os.environ.get("PYTEST_CURRENT_TEST"):
+                self._settings.setValue("theme/mode", target)
+                self._settings.sync()
+                try:
+                    shared = _shared_ui_settings()
+                    shared.setValue("theme/mode", target)
+                    shared.sync()
+                except Exception:
+                    pass
         if hasattr(self, "dark_theme_action"):
             with QSignalBlocker(self.dark_theme_action):
                 self.dark_theme_action.setChecked(target == "dark")
@@ -212,6 +300,10 @@ class MainWindow(PrepController, PrepWorkspace, QMainWindow):
             f"QFrame#propertySectionHeading {{ background: {palette['raised']}; "
             f"border-top: 1px solid {palette['divider']}; border-bottom: 1px solid {palette['divider']}; }}"
             f"QFrame#propertyRow {{ background: {palette['surface']}; border-bottom: 1px solid {palette['alternate']}; }}"
+            f"QFrame#propertyRow[tabular='true'] {{ background: {palette['surface']}; border-bottom: 1px solid {palette['divider']}; min-height: 22px; }}"
+            f"QFrame#propertyRow[tabular='true'][alt='true'] {{ background: {palette['alternate']}; }}"
+            f"QFrame#propertyRow[tabular='true'] QFrame#propertyValueCell, "
+            f"QFrame#propertyRow[tabular='true'] QFrame#propertyUnitCell {{ border-left: 1px solid {palette['divider']}; background: transparent; }}"
             f"QLabel#propertyLabel {{ color: {palette['text']}; }}"
             f"QLabel#propertyLabel[invalid='true'] {{ color: {palette['error']}; font-weight: bold; }}"
         )
@@ -263,6 +355,8 @@ class MainWindow(PrepController, PrepWorkspace, QMainWindow):
         if hasattr(self, "edit_properties_action"):
             self.edit_properties_action.setText("속성 편집…" if ko else "Edit properties…")
             self.edit_properties_action.setIconText("편집" if ko else "Edit")
+
+        self._sync_ribbon_texts(ko=ko)
 
         # Document toolbar labels & tooltips
         self.document_toolbar.setWindowTitle("문서" if ko else "Document")
@@ -375,6 +469,26 @@ class MainWindow(PrepController, PrepWorkspace, QMainWindow):
         active_dialog = getattr(self.mesh_workflow, "dialog", None)
         if active_dialog is not None and hasattr(active_dialog, "apply_ui_language"):
             active_dialog.apply_ui_language(target)
+
+    def _sync_ribbon_texts(self, *, ko: bool) -> None:
+        if self.presentation not in (None, "beidprep"):
+            return
+        for key, (en_text, ko_text) in _RIBBON_ICON_TEXT.items():
+            action = self.actions.actions.get(key)
+            if action is not None:
+                action.setIconText(ko_text if ko else en_text)
+                action.setToolTip(action.text().replace("…", ""))
+        for key, (en_text, ko_text) in _MODELING_ICON_TEXT.items():
+            action = self.modeling.actions.get(key)
+            if action is not None:
+                action.setIconText(ko_text if ko else en_text)
+                action.setToolTip(action.text().replace("…", ""))
+        if hasattr(self, "prep_mode_tabs"):
+            for idx, (_key, en_title, ko_title, _actions) in enumerate(getattr(self, "_ribbon_modes", ())):
+                self.prep_mode_tabs.setTabText(idx, ko_title if ko else en_title)
+        if hasattr(self, "prep_context_bar"):
+            self.prep_context_bar.setWindowTitle("상황별 명령" if ko else "Context commands")
+            self._populate_prep_context_bar(self.prep_mode_tabs.currentIndex())
 
     def _start_live_dialog(self):
         path, _ = QFileDialog.getSaveFileName(self, "New live-control connection file", "prep-connection.json", "Connection file (*.json)")

@@ -1479,9 +1479,9 @@ class MeshCandidateDialog(QDialog):
         panel = QWidget()
         panel.setObjectName("meshCandidatePanel")
         self.mesh_candidate_panel = panel
-        form_layout = QVBoxLayout(panel)
-        form_layout.setContentsMargins(10, 8, 10, 8)
-        form_layout.setSpacing(8)
+        panel_layout = QVBoxLayout(panel)
+        panel_layout.setContentsMargins(8, 6, 8, 6)
+        panel_layout.setSpacing(6)
 
         # Clean mode tab bar synchronized bidirectionally with self.source_kind
         self.mode_tabs = QTabBar(panel)
@@ -1496,19 +1496,28 @@ class MeshCandidateDialog(QDialog):
             ("Revolved Sweep", "회전 스윕 (Hex8)"),
         ):
             self.mode_tabs.addTab(ko_tab if self._ko() else en_tab)
-        form_layout.addWidget(self.mode_tabs)
+        panel_layout.addWidget(self.mode_tabs)
 
         self.mode_subtitle = QLabel(panel)
         self.mode_subtitle.setObjectName("propertySubtitle")
         self.mode_subtitle.setWordWrap(True)
-        form_layout.addWidget(self.mode_subtitle)
+        panel_layout.addWidget(self.mode_subtitle)
+
+        right_split = QSplitter(Qt.Orientation.Vertical, panel)
+        right_split.setObjectName("meshCandidateRightSplit")
+        panel_layout.addWidget(right_split, 1)
+
+        param_widget = QWidget(right_split)
+        form_layout = QVBoxLayout(param_widget)
+        form_layout.setContentsMargins(0, 2, 4, 4)
+        form_layout.setSpacing(6)
 
         form = QFormLayout()
         self.form = form
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         form.setHorizontalSpacing(10)
-        form.setVerticalSpacing(6)
+        form.setVerticalSpacing(5)
         form_layout.addLayout(form)
         self.source_kind = QComboBox()
         self.source_kind.addItem("CAD / XAO", "cad_gmsh")
@@ -1535,6 +1544,16 @@ class MeshCandidateDialog(QDialog):
 
         self.source = QLineEdit()
         self.output = QLineEdit(default_asset_directory())
+        for path_edit in (self.source, self.output):
+            path_edit.textChanged.connect(
+                lambda txt, e=path_edit: (
+                    e.setToolTip(txt),
+                    None if e.hasFocus() else e.setCursorPosition(0),
+                )
+            )
+            path_edit.editingFinished.connect(lambda e=path_edit: e.setCursorPosition(0))
+            path_edit.setToolTip(path_edit.text())
+            path_edit.setCursorPosition(0)
         self._browse_buttons = []
         source_row = QHBoxLayout()
         source_row.addWidget(self.source)
@@ -1595,31 +1614,36 @@ class MeshCandidateDialog(QDialog):
         self.general_calculix = QCheckBox(
             "CalculiX (.inp) 변환 및 검증 포함" if self._ko() else "Include CalculiX (.inp) export verification"
         )
-        form.addRow(self.general_calculix)
+        form.addRow("", self.general_calculix)
 
         self.general_sizing_widget = QWidget(panel)
-        sizing_grid = QGridLayout(self.general_sizing_widget)
-        sizing_grid.setContentsMargins(0, 0, 0, 0)
-        sizing_grid.setHorizontalSpacing(6)
-        sizing_grid.setVerticalSpacing(2)
+        sizing_row = QHBoxLayout(self.general_sizing_widget)
+        sizing_row.setContentsMargins(0, 0, 0, 0)
+        sizing_row.setSpacing(5)
         self.general_h_max_rel = NumericEdit(minimum=0)
+        self.general_h_max_rel.setMinimumWidth(52)
         self.general_h_max_rel.accept_value("0.08")
         self.general_deviation = NumericEdit(minimum=0)
+        self.general_deviation.setMinimumWidth(52)
         self.general_deviation.accept_value("0.02")
         self.general_gradation = NumericEdit(minimum=0)
+        self.general_gradation.setMinimumWidth(52)
         self.general_gradation.accept_value("0.25")
-        self._general_hmax_cap = QLabel("최대 크기비 (h/D)" if self._ko() else "h_max_rel")
+        self._general_hmax_cap = QLabel("h/D")
         self._general_hmax_cap.setObjectName("propertySubtitle")
-        self._general_dev_cap = QLabel("곡면 오차비 (δ/h)" if self._ko() else "deviation/h")
+        self._general_hmax_cap.setToolTip("최대 크기비 (h_max / D)" if self._ko() else "Relative max element size (h_max / D)")
+        self._general_dev_cap = QLabel("δ/h")
         self._general_dev_cap.setObjectName("propertySubtitle")
-        self._general_grad_cap = QLabel("크기 변화율" if self._ko() else "gradation")
+        self._general_dev_cap.setToolTip("곡면 오차비 (δ / h)" if self._ko() else "Curvature deviation ratio (δ / h)")
+        self._general_grad_cap = QLabel("변화율" if self._ko() else "Gradation")
         self._general_grad_cap.setObjectName("propertySubtitle")
-        sizing_grid.addWidget(self._general_hmax_cap, 0, 0)
-        sizing_grid.addWidget(self._general_dev_cap, 0, 1)
-        sizing_grid.addWidget(self._general_grad_cap, 0, 2)
-        sizing_grid.addWidget(self.general_h_max_rel, 1, 0)
-        sizing_grid.addWidget(self.general_deviation, 1, 1)
-        sizing_grid.addWidget(self.general_gradation, 1, 2)
+        self._general_grad_cap.setToolTip("요소 크기 변화율 (gradation)" if self._ko() else "Element size gradation rate")
+        sizing_row.addWidget(self._general_hmax_cap)
+        sizing_row.addWidget(self.general_h_max_rel, 1)
+        sizing_row.addWidget(self._general_dev_cap)
+        sizing_row.addWidget(self.general_deviation, 1)
+        sizing_row.addWidget(self._general_grad_cap)
+        sizing_row.addWidget(self.general_gradation, 1)
         form.addRow("무차원 크기" if self._ko() else "Relative sizing", self.general_sizing_widget)
         self._general_sizing_label = form.labelForField(self.general_sizing_widget)
 
@@ -1638,7 +1662,7 @@ class MeshCandidateDialog(QDialog):
         self.general_criteria_strict = QCheckBox(
             "기준 미충족 시 생성 차단 (엄격 모드)" if self._ko() else "Block generation on criteria failure (strict)"
         )
-        form.addRow(self.general_criteria_strict)
+        form.addRow("", self.general_criteria_strict)
 
         # CAELab Mesher V3 specific controls
         self.v3_solver_target = QComboBox()
@@ -1671,7 +1695,7 @@ class MeshCandidateDialog(QDialog):
         self.allow_tet_fallback = QCheckBox(
             "구조화 영역 생성 불가 시 순수 사면체 대체 허용" if self._ko() else "Allow pure Tet fallback when structured zones fail"
         )
-        form.addRow(self.allow_tet_fallback)
+        form.addRow("", self.allow_tet_fallback)
 
         self.size = NumericEdit(minimum=0)
         self.size.setPlaceholderText("양수 목표 요소 크기" if self._ko() else "Positive target size")
@@ -1788,17 +1812,31 @@ class MeshCandidateDialog(QDialog):
         form_layout.addWidget(self.advanced_panel)
 
         self.generate_button = QPushButton("후보 메시 생성" if self._ko() else "Generate candidate")
+        self.generate_button.setObjectName("primaryAction")
         self.cancel_job = QPushButton("생성 취소" if self._ko() else "Cancel generation")
+        self.cancel_job.setMinimumWidth(88)
         self.cancel_job.setEnabled(False)
         self.generate_button.clicked.connect(self.generate)
         self.cancel_job.clicked.connect(self._cancel.set)
+
+        self.open_button = QPushButton("저장된 후보 열기…" if self._ko() else "Open saved candidate…")
+        self.open_button.clicked.connect(self.open_candidate)
+        form_layout.addWidget(self.open_button)
+        form_layout.addStretch(1)
+        right_split.addWidget(param_widget)
+
+        # Keep Generate/Cancel action bar always visible between top parameters and bottom results
+        gen_bar = QWidget(panel)
+        gen_bar_layout = QVBoxLayout(gen_bar)
+        gen_bar_layout.setContentsMargins(0, 2, 4, 2)
+        gen_bar_layout.setSpacing(3)
         row = QHBoxLayout()
-        row.addWidget(self.generate_button, 2)
-        row.addWidget(self.cancel_job, 1)
-        form_layout.addLayout(row)
+        row.addWidget(self.generate_button, 3)
+        row.addWidget(self.cancel_job, 2)
+        gen_bar_layout.addLayout(row)
 
         # Live checkpoint progress indicator (for General CAD Mesher)
-        self.progress_widget = QWidget(panel)
+        self.progress_widget = QWidget(gen_bar)
         prog_layout = QVBoxLayout(self.progress_widget)
         prog_layout.setContentsMargins(0, 0, 0, 0)
         prog_layout.setSpacing(3)
@@ -1810,22 +1848,27 @@ class MeshCandidateDialog(QDialog):
         prog_layout.addWidget(self.progress_bar)
         prog_layout.addWidget(self.progress_stage_label)
         self.progress_widget.hide()
-        form_layout.addWidget(self.progress_widget)
+        gen_bar_layout.addWidget(self.progress_widget)
 
-        self.open_button = QPushButton("저장된 후보 열기…" if self._ko() else "Open saved candidate…")
-        self.open_button.clicked.connect(self.open_candidate)
-        form_layout.addWidget(self.open_button)
+        results_scroll = QScrollArea(right_split)
+        results_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        results_scroll.setWidgetResizable(True)
+        results_widget = QWidget()
+        results_layout = QVBoxLayout(results_widget)
+        results_layout.setContentsMargins(0, 4, 4, 2)
+        results_layout.setSpacing(6)
+
         self.summary = QLabel("후보 없음. 생성 자체는 모델을 변경하지 않습니다." if self._ko()
                               else "No candidate. Generation does not change the model.")
         self.summary.setWordWrap(True)
-        form_layout.addWidget(self.summary)
+        results_layout.addWidget(self.summary)
 
-        # Live candidate metrics & solver gate admissibility readout
-        self.readout_frame = QFrame(panel)
+        # Live candidate metrics & solver gate admissibility readout (unified compact card)
+        self.readout_frame = QFrame(results_widget)
         self.readout_frame.setObjectName("candidateMetricsReadout")
         readout_layout = QVBoxLayout(self.readout_frame)
-        readout_layout.setContentsMargins(8, 6, 8, 6)
-        readout_layout.setSpacing(4)
+        readout_layout.setContentsMargins(8, 5, 8, 5)
+        readout_layout.setSpacing(3)
         self.readout_title = QLabel()
         self.readout_title.setObjectName("groupTitle")
         self.family_counts_label = QLabel()
@@ -1843,26 +1886,29 @@ class MeshCandidateDialog(QDialog):
         self.radioss_gate_badge = QLabel()
         self.radioss_gate_badge.setObjectName("radiossSolverBadge")
         self.radioss_gate_badge.setWordWrap(True)
+        gate_row = QHBoxLayout()
+        gate_row.setContentsMargins(0, 1, 0, 1)
+        gate_row.setSpacing(6)
+        gate_row.addWidget(self.ccx_gate_badge, 1)
+        gate_row.addWidget(self.radioss_gate_badge, 1)
         for widget in (
             self.readout_title,
             self.family_counts_label,
             self.volume_error_label,
             self.jacobian_sicn_label,
-            self.ccx_gate_badge,
-            self.radioss_gate_badge,
         ):
             readout_layout.addWidget(widget)
-        self.readout_frame.hide()
-        form_layout.addWidget(self.readout_frame)
+        readout_layout.addLayout(gate_row)
 
-        # Phase 2/3 contextual card (hybrid ratios, Bernstein high-order audit, criteria evaluation)
-        self.general_phase_card = QFrame(panel)
+        # Phase 2/3 contextual sub-section (merged cleanly inside #candidateMetricsReadout)
+        self.general_phase_card = QFrame(self.readout_frame)
         self.general_phase_card.setObjectName("generalPhaseCard")
         phase_layout = QVBoxLayout(self.general_phase_card)
-        phase_layout.setContentsMargins(8, 6, 8, 6)
-        phase_layout.setSpacing(4)
+        phase_layout.setContentsMargins(0, 3, 0, 0)
+        phase_layout.setSpacing(2)
         self.general_phase_title = QLabel()
         self.general_phase_title.setObjectName("groupTitle")
+        self.general_phase_title.hide()
         self.general_hybrid_label = QLabel()
         self.general_hybrid_label.setObjectName("generalHybridReadout")
         self.general_hybrid_label.setWordWrap(True)
@@ -1886,31 +1932,33 @@ class MeshCandidateDialog(QDialog):
         ):
             phase_layout.addWidget(widget)
         self.general_phase_card.hide()
-        form_layout.addWidget(self.general_phase_card)
+        readout_layout.addWidget(self.general_phase_card)
+        self.readout_frame.hide()
+        results_layout.addWidget(self.readout_frame)
 
         self._timestep_report = None
-        self.timestep_notice = QLabel(panel)
+        self.timestep_notice = QLabel(results_widget)
         self.timestep_notice.setObjectName("timestepNotice")
         self.timestep_notice.setWordWrap(True)
         self.timestep_notice.hide()
-        form_layout.addWidget(self.timestep_notice)
+        results_layout.addWidget(self.timestep_notice)
 
         self.quality = QTableWidget(0, 4)
         self.quality.setHorizontalHeaderLabels(["요소", "유형", "품질", "상태"] if self._ko() else ["Element", "Type", "Quality", "Status"])
         self.quality.verticalHeader().hide()
-        self.quality.verticalHeader().setDefaultSectionSize(24)
+        self.quality.verticalHeader().setDefaultSectionSize(20)
         self.quality.horizontalHeader().setStretchLastSection(True)
         self.quality.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.quality.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.quality.setAlternatingRowColors(True)
         self.quality.itemSelectionChanged.connect(self.highlight_quality)
         self.quality.setMaximumHeight(165)
-        form_layout.addWidget(self.quality)
+        results_layout.addWidget(self.quality)
         adopt_form = QFormLayout()
         adopt_form.setHorizontalSpacing(10)
-        adopt_form.setVerticalSpacing(5)
+        adopt_form.setVerticalSpacing(4)
         self.adopt_form = adopt_form
-        form_layout.addLayout(adopt_form)
+        results_layout.addLayout(adopt_form)
         self.length = QComboBox()
         self.length.addItem("미지정 소스 단위 선언" if self._ko() else "Declare unknown source units", None)
         for unit in ("mm", "cm", "m"):
@@ -1931,7 +1979,7 @@ class MeshCandidateDialog(QDialog):
         self.replacement_details = QTextBrowser()
         self.replacement_details.setObjectName("cadReplacementReview")
         self.replacement_details.setMinimumHeight(110)
-        form_layout.addWidget(self.replacement_details)
+        results_layout.addWidget(self.replacement_details)
         self.replacement_reviewed = QCheckBox("교체 영향 검토 완료" if self._ko() else "Replacement reviewed")
         self.replacement_reviewed.setToolTip(
             "교체 대상과 재연결이 필요한 조건 대상을 검토했습니다."
@@ -1940,12 +1988,21 @@ class MeshCandidateDialog(QDialog):
         )
         self.replacement_reviewed.setAccessibleName("Replacement and stale targets reviewed")
         self.replacement_reviewed.toggled.connect(self._sync_adoption)
-        form_layout.addWidget(self.replacement_reviewed)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(panel)
-        split.addWidget(scroll)
-        split.setSizes([720, 540])
+        results_layout.addWidget(self.replacement_reviewed)
+        results_layout.addStretch(1)
+        results_scroll.setWidget(results_widget)
+        bottom_host = QWidget(right_split)
+        bottom_layout = QVBoxLayout(bottom_host)
+        bottom_layout.setContentsMargins(0, 0, 0, 0)
+        bottom_layout.setSpacing(2)
+        bottom_layout.addWidget(gen_bar)
+        bottom_layout.addWidget(results_scroll, 1)
+        right_split.addWidget(bottom_host)
+        right_split.setStretchFactor(0, 0)
+        right_split.setStretchFactor(1, 1)
+        right_split.setSizes([272, 498])
+        split.addWidget(panel)
+        split.setSizes([700, 580])
         self.error = QLabel()
         self.error.setWordWrap(True)
         self.error.setObjectName("inputError")
@@ -2218,9 +2275,12 @@ class MeshCandidateDialog(QDialog):
         self.general_calculix.setText(
             "CalculiX (.inp) 변환 및 검증 포함" if ko else "Include CalculiX (.inp) export verification"
         )
-        self._general_hmax_cap.setText("최대 크기비 (h/D)" if ko else "h_max_rel")
-        self._general_dev_cap.setText("곡면 오차비 (δ/h)" if ko else "deviation/h")
-        self._general_grad_cap.setText("크기 변화율" if ko else "gradation")
+        self._general_hmax_cap.setText("h/D")
+        self._general_hmax_cap.setToolTip("최대 크기비 (h_max / D)" if ko else "Relative max element size (h_max / D)")
+        self._general_dev_cap.setText("δ/h")
+        self._general_dev_cap.setToolTip("곡면 오차비 (δ / h)" if ko else "Curvature deviation ratio (δ / h)")
+        self._general_grad_cap.setText("변화율" if ko else "Gradation")
+        self._general_grad_cap.setToolTip("요소 크기 변화율 (gradation)" if ko else "Element size gradation rate")
         with QSignalBlocker(self.general_criteria_profile):
             self.general_criteria_profile.setItemText(0, "일반 선형 기준 (general_linear)" if ko else "General linear (general_linear)")
             self.general_criteria_profile.setItemText(1, "CalculiX 구조 기준 (calculix_structural)" if ko else "CalculiX structural (calculix_structural)")
@@ -2764,6 +2824,7 @@ class MeshCandidateDialog(QDialog):
         self.error.clear()
         self.quality.setRowCount(0)
         self.quality.setMinimumHeight(0)
+        self.quality.setMaximumHeight(165)
         self.readout_frame.hide()
         self.general_phase_card.hide()
         self.highlight_failing_button.hide()
@@ -3871,8 +3932,9 @@ class MeshCandidateDialog(QDialog):
                     self.quality.setItem(r_idx, c_idx, QTableWidgetItem(str(val)))
             self.quality.resizeColumnsToContents()
             header_h = max(24, self.quality.horizontalHeader().sizeHint().height())
-            fit_h = min(165, header_h + max(1, len(rows)) * 25 + 6)
+            fit_h = max(96, min(165, header_h + max(1, len(rows)) * 20 + 8))
             self.quality.setMinimumHeight(fit_h)
+            self.quality.setMaximumHeight(fit_h)
             self.preview_mode.setCurrentIndex(0)
             self.preview_mode.setEnabled(revolved)
             self.refresh_preview()
@@ -3948,6 +4010,10 @@ class MeshCandidateDialog(QDialog):
                 for col, value in enumerate(values):
                     self.quality.setItem(row, col, QTableWidgetItem(value))
             self.quality.resizeColumnsToContents()
+            header_h = max(24, self.quality.horizontalHeader().sizeHint().height())
+            fit_h = max(96, min(165, header_h + max(1, len(rows)) * 20 + 8))
+            self.quality.setMinimumHeight(fit_h)
+            self.quality.setMaximumHeight(fit_h)
             self.quality.setToolTip("Whole-candidate metrics, not individual element quality. Patch selection highlights physical elements.")
             self.refresh_preview()
             self._running(False)
@@ -3963,6 +4029,10 @@ class MeshCandidateDialog(QDialog):
             for col, value in enumerate((identifier, "Unsupported", "—", "Unsupported element type")):
                 self.quality.setItem(row, col, QTableWidgetItem(str(value)))
         self.quality.resizeColumnsToContents()
+        header_h = max(24, self.quality.horizontalHeader().sizeHint().height())
+        fit_h = max(96, min(165, header_h + max(1, len(rows) + len(unsupported)) * 20 + 8))
+        self.quality.setMinimumHeight(fit_h)
+        self.quality.setMaximumHeight(fit_h)
         self.quality.setToolTip("Up to 100 worst elements; full inventory is preserved in candidate metadata.")
         self.preview_mode.setEnabled(candidate.dimension == 3)
         if candidate.dimension != 3:
@@ -4151,6 +4221,107 @@ class MeshCandidateDialog(QDialog):
             super().closeEvent(event)
 
 
+def _session_to_native_mesh(session):
+    """Build a NativeMesh snapshot from the currently loaded PrepSession projection."""
+    from ..application.mesh_candidates import (
+        CellInventory, MeshCell, MeshNode, MeshPart, NativeMesh, PHYSICAL_FAMILIES,
+    )
+    from ..cae_core.errors import PrepError
+
+    summary = session.describe()
+    view = session.mesh_view()
+    node_ids = view.get("node_ids", ())
+    points = view.get("points", ())
+    cells = view.get("cells", ())
+    if not cells:
+        return None
+    length_unit = str((summary.get("units") or {}).get("length") or "mm")
+    nodes = tuple(MeshNode(int(nid), tuple(float(v) for v in xyz)) for nid, xyz in zip(node_ids, points))
+
+    type_map = {
+        "triangle": 2,
+        "triangle3": 2,
+        "quad": 3,
+        "tetra": 4,
+        "tetra4": 4,
+        "hexahedron": 5,
+        "wedge": 6,
+        "wedge6": 6,
+        "triangle6": 9,
+        "tetra10": 11,
+        "quad8": 16,
+        "hex20": 17,
+        "wedge15": 18,
+    }
+    part_names = {
+        int(p["id"]): str(p.get("name") or f"Part {p['id']}")
+        for p in view.get("parts", ())
+        if p.get("id") is not None
+    }
+    elements = []
+    part_elements: dict[int, list[int]] = {}
+    part_dims: dict[int, int] = {}
+    for cell in cells:
+        ctype = str(cell.get("type") or "").lower()
+        gmsh_type = type_map.get(ctype)
+        if gmsh_type is None or gmsh_type not in PHYSICAL_FAMILIES:
+            raise PrepError(
+                "solver_element_unsupported",
+                f"CalculiX export does not support element {cell.get('id')} ({ctype}).",
+            )
+        fam = PHYSICAL_FAMILIES[gmsh_type]
+        pid = int(cell.get("part_id") or 1)
+        puuid = f"part-{pid}"
+        eid = int(cell["id"])
+        elements.append(
+            MeshCell(
+                id=eid,
+                dimension=fam.dimension,
+                element_type=gmsh_type,
+                element_name=fam.gmsh_name,
+                order=fam.order,
+                node_ids=tuple(int(n) for n in cell["nodes"]),
+                part_uuid=puuid,
+            )
+        )
+        part_elements.setdefault(pid, []).append(eid)
+        part_dims[pid] = max(part_dims.get(pid, fam.dimension), fam.dimension)
+    parts = tuple(
+        MeshPart(
+            uuid=f"part-{pid}",
+            dimension=part_dims[pid],
+            backend_tag=pid,
+            name=part_names.get(pid, f"Part {pid}"),
+            element_ids=tuple(eids),
+        )
+        for pid, eids in sorted(part_elements.items())
+    )
+    inventory_counts = Counter(
+        (c.dimension, c.element_type, c.element_name, c.order) for c in elements
+    )
+    inventory = tuple(
+        CellInventory(dim, typ, name, order, count, "physical", True)
+        for (dim, typ, name, order), count in sorted(inventory_counts.items())
+    )
+    used_nodes = {nid for c in elements for nid in c.node_ids}
+    unused = tuple(n.id for n in nodes if n.id not in used_nodes)
+    max_dim = max((e.dimension for e in elements), default=3)
+    return NativeMesh(
+        nodes=nodes,
+        elements=tuple(elements),
+        parts=parts,
+        length_unit=length_unit,
+        geometry_resource_uuid=None,
+        mesh_uuid=str(summary.get("document_id") or "session-mesh"),
+        dimension=max_dim,
+        inventory=inventory,
+        omitted_boundary_cells=0,
+        unused_node_ids=unused,
+        assets=(),
+        source_kind="session_mesh",
+    )
+
+
 class MeshWorkflow(QObject):
     """Host guard and public entry points shared by all native presentations."""
     def __init__(self, host):
@@ -4165,6 +4336,10 @@ class MeshWorkflow(QObject):
         self.features_action = host._action("mesh", "Inspect geometry features…", self.geometry_features,
                                             action_id="mesh.geometry_features")
         self.export_action = host._action("export", "Export Starter and Engine…", self.export, action_id="file.export_solver")
+        self.export_calculix_action = host._action(
+            "export", "Export CalculiX mesh (.inp)…", self.export_calculix,
+            action_id="file.export_calculix",
+        )
         self.cases_action = host._action("card", "Analysis cases…", self.cases, action_id="model.analysis_cases")
         self.dialog = None
 
@@ -4267,3 +4442,59 @@ class MeshWorkflow(QObject):
         if self.dialog.exec():
             result = self.dialog.result
             self.host.statusBar().showMessage(f"Exported {result['starter_path']} and {result['engine_path']}")
+
+    def export_calculix(self, destination: str | Path | None = None) -> bool:
+        if self.host._busy or not self.host._finish_pending_edits():
+            return False
+        from ..application.mesher_solver_gate import write_calculix_mesh_include
+        from ..cae_core.errors import PrepError
+
+        ko = getattr(self.host, "ui_language", "en") == "ko"
+        summary = self.host.session.describe()
+        mesh_target = None
+        if summary.get("document_id") and summary.get("element_count", 0) > 0:
+            try:
+                mesh_target = _session_to_native_mesh(self.host.session)
+            except (PrepError, OSError, ValueError) as exc:
+                self.host._show_error(exc)
+                return False
+        if mesh_target is None and self.dialog is not None and getattr(self.dialog, "candidate", None) is not None:
+            mesh_target = self.dialog.candidate
+        if mesh_target is None:
+            title = "CalculiX 메시 내보내기" if ko else "Export CalculiX mesh"
+            msg = (
+                "내보낼 활성 메시가 없습니다. 먼저 Radioss 덱/프로젝트를 열거나 메시를 생성·채택하세요."
+                if ko
+                else "No active mesh to export. Open a deck/project or generate and adopt a mesh first."
+            )
+            self.host._message_box().information(self.host, title, msg)
+            self.host.statusBar().showMessage(msg, 6000)
+            return False
+
+        if destination is None:
+            title = "CalculiX 메시(.inp) 내보내기" if ko else "Export CalculiX mesh (.inp)"
+            default_name = f"{summary.get('name') or 'calculix_mesh'}.inp"
+            path, _ = self.host._file_dialog().getSaveFileName(
+                self.host,
+                title,
+                default_name,
+                "CalculiX input (*.inp *.inc);;All files (*)",
+            )
+            if not path:
+                return False
+        else:
+            path = str(destination)
+
+        try:
+            parts = write_calculix_mesh_include(mesh_target, path, overwrite=True)
+        except (PrepError, OSError, ValueError) as exc:
+            self.host._show_error(exc)
+            return False
+
+        self.host.statusBar().showMessage(
+            f"CalculiX 메시 내보내기 완료 ({len(parts)}개 PART): {path}"
+            if ko
+            else f"Exported CalculiX mesh ({len(parts)} ELSET(s)): {path}",
+            8000,
+        )
+        return True

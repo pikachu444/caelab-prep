@@ -60,7 +60,7 @@ PROFILES = {
         "The acquired main image has an empty Details panel: scalar layout and commit timing are unverified. "
         "Prep shared creation, assignment, multi-selection and curves do not prove Naksha library import or strain-rate behavior. "
         "The native desktop workflow still requires execution; the empty image is not evidence of commit timing."),
-    "beidprep": ReferenceProfile("BeidPrep", "2.0 web images; UI build unknown", "form", "adjacent", .16,
+    "beidprep": ReferenceProfile("BeidPrep", "2.0 web images; UI build unknown", "columns", "adjacent", .16,
         ("BE-01", "BE-02", "BE-03", "BE-05", "BE-07", "BE-09"),
         "MODEL tree, adjacent FORM/TEXT card panel, model view and bottom selection band. "
         "The pictured bottom APPLY belongs to selection, not card editing. "

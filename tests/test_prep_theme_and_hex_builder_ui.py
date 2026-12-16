@@ -274,10 +274,6 @@ def test_dark_and_light_theme_switching_and_viewport_colors():
     window = MainWindow(session, enable_viewport=can_use_vtk)
     window._allow_close = True
     try:
-        assert window.theme_mode == "light"
-        assert not window.dark_theme_action.isChecked()
-
-        window.apply_theme_mode("dark")
         assert window.theme_mode == "dark"
         assert window.dark_theme_action.isChecked()
         assert "#141920" in window.styleSheet()
@@ -327,7 +323,7 @@ def test_dark_and_light_theme_switching_and_viewport_colors():
             assert "#3a1e20" in window.viewport._hint.styleSheet()
             assert "#f47067" in window.viewport._hint.styleSheet()
 
-        # Toggle back to light via the View menu action
+        # Toggle back to light via the View menu action, then back to dark
         window.dark_theme_action.trigger()
         assert window.theme_mode == "light"
         assert not window.dark_theme_action.isChecked()
@@ -336,6 +332,9 @@ def test_dark_and_light_theme_switching_and_viewport_colors():
             assert window.viewport._renderer.GetBackground() == pytest.approx((0.84, 0.87, 0.90))
             assert window.viewport._renderer.GetBackground2() == pytest.approx((0.97, 0.98, 0.985))
             assert window.viewport._actor.GetProperty().GetEdgeColor() == pytest.approx((0.24, 0.32, 0.4))
+        window.dark_theme_action.trigger()
+        assert window.theme_mode == "dark"
+        assert window.dark_theme_action.isChecked()
     finally:
         if window.viewport is not None:
             window.viewport.shutdown()
@@ -349,9 +348,9 @@ def test_bare_defaults_and_env_var_korean_dark_switching(monkeypatch):
     bare = MainWindow(enable_viewport=False)
     bare._allow_close = True
     try:
-        assert bare.theme_mode == "light"
+        assert bare.theme_mode == "dark"
         assert bare.ui_language == "en"
-        assert not bare.dark_theme_action.isChecked()
+        assert bare.dark_theme_action.isChecked()
         assert not bare.korean_ui_action.isChecked()
         en_menus = [a.text() for a in bare.menuBar().actions()]
         assert en_menus == ["&File", "&Edit", "&Model", "&Mesh", "&Conditions", "&View", "&Automation"]

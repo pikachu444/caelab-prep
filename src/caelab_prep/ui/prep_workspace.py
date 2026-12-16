@@ -17,14 +17,14 @@ from PySide6.QtGui import QActionGroup
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu,
     QProgressBar, QPushButton, QScrollArea, QSizePolicy,
-    QSplitter, QStackedWidget, QTabWidget, QToolBar, QToolButton, QTreeWidget, QVBoxLayout, QWidget,
+    QSplitter, QStackedWidget, QTabBar, QTabWidget, QToolBar, QToolButton, QTreeWidget, QVBoxLayout, QWidget,
 )
 
+from .design import build_stylesheet
 from .shell import ViewportFrame, create_dock
-from .theme import STYLESHEET
 from .widgets import CurvePlot, CurveTable, ModelTree, PropertyEditor, VectorEdit
 from .widgets.card_source import CardSourceEditor
-from .native_commands import menu_sections
+from .native_commands import menu_sections, ribbon_modes
 from ..application.rad_provider import display_title
 
 
@@ -196,7 +196,7 @@ class PrepWorkspace:
         self.setWindowTitle("CourantPrep 2026")
         self.resize(1440, 900)
         self.setMinimumSize(850, 550)
-        self.setStyleSheet(STYLESHEET)
+        self.setStyleSheet(build_stylesheet(getattr(self, "theme_mode", "light")))
         self.setDockOptions(self.DockOption.AllowTabbedDocks | self.DockOption.AllowNestedDocks)
 
         self._install_command_surfaces()
@@ -259,12 +259,47 @@ class PrepWorkspace:
                 button.setMenu(self.command_menus[title])
                 self._command_menu_buttons[title] = (button, primary)
                 bar.addWidget(button)
-        spacer = QWidget()
-        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        bar.addWidget(spacer)
+            bar.addSeparator()
+            self.prep_mode_tabs = QTabBar(bar)
+            self.prep_mode_tabs.setObjectName("prepModeTabs")
+            self.prep_mode_tabs.setExpanding(False)
+            self.prep_mode_tabs.setDrawBase(False)
+            self.prep_mode_tabs.setUsesScrollButtons(True)
+            self.prep_mode_tabs.setMinimumWidth(120)
+            self.prep_mode_tabs.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            self._ribbon_modes = ribbon_modes(self)
+            for _key, en_title, _ko_title, _actions in self._ribbon_modes:
+                self.prep_mode_tabs.addTab(en_title)
+            bar.addWidget(self.prep_mode_tabs)
+            self.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
+            ctx_bar = QToolBar("Context commands", self)
+            ctx_bar.setObjectName("prepContextBar")
+            ctx_bar.setMovable(False)
+            ctx_bar.setFloatable(False)
+            ctx_bar.setIconSize(QSize(16, 16))
+            ctx_bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            self.addToolBar(Qt.ToolBarArea.TopToolBarArea, ctx_bar)
+            self.prep_context_bar = ctx_bar
+            self.prep_mode_tabs.currentChanged.connect(self._populate_prep_context_bar)
+            self._populate_prep_context_bar(0)
+        else:
+            spacer = QWidget()
+            spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            bar.addWidget(spacer)
         self.document_state = QLabel()
         self.document_state.setObjectName("documentState")
         self.document_state.setContentsMargins(8, 0, 12, 0)
+
+    def _populate_prep_context_bar(self, index: int) -> None:
+        bar = getattr(self, "prep_context_bar", None)
+        modes = getattr(self, "_ribbon_modes", ())
+        if bar is None or not modes:
+            return
+        idx = max(0, min(int(index), len(modes) - 1))
+        bar.clear()
+        _key, _en_title, _ko_title, actions = modes[idx]
+        for action in actions:
+            bar.addAction(action)
 
     def _install_model_view(self, enabled):
         from .viewport import ViewportInspectionBar
@@ -383,7 +418,7 @@ class PrepWorkspace:
         self.dark_theme_action.setObjectName("view.dark_theme")
         self.dark_theme_action.setCheckable(True)
         self.dark_theme_action.toggled.connect(
-            lambda checked: getattr(self, "apply_theme_mode", lambda *_: None)("dark" if checked else "light")
+            lambda checked: getattr(self, "apply_theme_mode", lambda *_, **__: None)("dark" if checked else "light", persist=True)
         )
         self.korean_ui_action = self._view_menu.addAction("Korean UI")
         self.korean_ui_action.setObjectName("view.korean_ui")
@@ -676,9 +711,9 @@ class PrepWorkspace:
                 self.property_editor.edit_state.setText("읽기 전용")
             col_count = self.property_editor._header_model.columnCount()
             if col_count == 2:
-                self.property_editor._header_model.setHorizontalHeaderLabels(["이름", "값"])
+                self.property_editor._header_model.setHorizontalHeaderLabels(["항목", "값"])
             elif col_count == 3:
-                self.property_editor._header_model.setHorizontalHeaderLabels(["이름", "값", "단위"])
+                self.property_editor._header_model.setHorizontalHeaderLabels(["항목", "값", "단위"])
         if retain_units:
             for name, unit in previous_units.items():
                 selector = self.property_editor.unit_selectors.get(name)
