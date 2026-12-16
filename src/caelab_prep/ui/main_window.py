@@ -78,6 +78,8 @@ _KO_ACTION_LABELS = {
     "edit.reload": "속성 다시 읽기",
     "mesh.import": "외부 메시 가져오기…",
     "mesh.general_mesher": "범용 CAD 메시 (caelab-mesher)…",
+    "mesh.controls": "메시 제어 (곡률·와셔·크기)…",
+    "mesh.quality_repair": "품질 개선 / 캐비티 재구성…",
     "mesh.candidate": "CAD / 메시 후보 검토…",
     "mesh.structured_builder": "구조화 사각 / 스윕 육면체 메시…",
     "mesh.geometry_features": "형상 특징선 검사…",
@@ -139,6 +141,8 @@ _RIBBON_ICON_TEXT = {
     "edit.reload": ("Reload", "다시 읽기"),
     "mesh.import": ("Import mesh", "외부 메시"),
     "mesh.general_mesher": ("General CAD", "범용 CAD 메시"),
+    "mesh.controls": ("Mesh Controls", "메시 제어"),
+    "mesh.quality_repair": ("Quality Repair", "품질 개선"),
     "mesh.candidate": ("Candidate", "후보 검토"),
     "mesh.structured_builder": ("Structured", "구조화 메시"),
     "mesh.geometry_features": ("Features", "형상 특징선"),
@@ -176,7 +180,7 @@ class MainWindow(PrepController, PrepWorkspace, QMainWindow):
     operationFinished = Signal(str, bool)
     selectionChanged = Signal(dict)
     _sessionEvent = Signal(object)
-    LAYOUT_VERSION = 5
+    LAYOUT_VERSION = 6
 
     def __init__(self, session=None, *, enable_viewport: bool = True, presentation=None,
                  settings=None, theme_mode: str | None = None, ui_language: str | None = None):
@@ -325,6 +329,10 @@ class MainWindow(PrepController, PrepWorkspace, QMainWindow):
         active_dialog = getattr(self.mesh_workflow, "dialog", None)
         if active_dialog is not None and hasattr(active_dialog, "apply_theme_mode"):
             active_dialog.apply_theme_mode(target)
+        for widget_attr in ("mesh_candidate_panel", "mesh_controls_dock", "quality_repair_dock"):
+            widget = getattr(self, widget_attr, None)
+            if widget is not None and hasattr(widget, "apply_theme_mode"):
+                widget.apply_theme_mode(target)
 
     def apply_ui_language(self, lang: str) -> None:
         target = "ko" if str(lang).strip().lower() == "ko" else "en"
@@ -469,6 +477,12 @@ class MainWindow(PrepController, PrepWorkspace, QMainWindow):
         active_dialog = getattr(self.mesh_workflow, "dialog", None)
         if active_dialog is not None and hasattr(active_dialog, "apply_ui_language"):
             active_dialog.apply_ui_language(target)
+        if hasattr(self, "mesh_candidate_dock"):
+            self.mesh_candidate_dock.setWindowTitle("메시 생성 · 후보" if ko else "Mesh generator")
+        for widget_attr in ("mesh_candidate_panel", "mesh_controls_dock", "quality_repair_dock"):
+            widget = getattr(self, widget_attr, None)
+            if widget is not None and hasattr(widget, "apply_ui_language"):
+                widget.apply_ui_language(target)
 
     def _sync_ribbon_texts(self, *, ko: bool) -> None:
         if self.presentation not in (None, "beidprep"):

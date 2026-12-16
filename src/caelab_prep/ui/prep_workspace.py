@@ -204,6 +204,7 @@ class PrepWorkspace:
         self._install_navigation()
         self._install_inspector()
         self._install_notices()
+        self._install_mesh_docks()
         self._install_status()
         self.splitDockWidget(self.model_dock, self.properties_dock, Qt.Orientation.Vertical)
         self.resizeDocks([self.model_dock], [320], Qt.Orientation.Horizontal)
@@ -543,6 +544,81 @@ class PrepWorkspace:
         self.messages.header().setStretchLastSection(True)
         self.messages_dock = create_dock(self, "messagesDock", "Messages", self.messages,
                                         Qt.DockWidgetArea.BottomDockWidgetArea, self._view_menu)
+
+    def _install_mesh_docks(self):
+        from .mesh_controls_dock import MeshControlsDock
+        from .mesh_workflow import MeshCandidatePanel
+        from .quality_repair_dock import QualityRepairDock
+
+        lang = getattr(self, "ui_language", "en")
+        theme = getattr(self, "theme_mode", "dark")
+
+        self.mesh_controls_dock = MeshControlsDock(self, language=lang, theme_mode=theme)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.mesh_controls_dock)
+        self._view_menu.addAction(self.mesh_controls_dock.toggleViewAction())
+
+        self.mesh_candidate_panel = MeshCandidatePanel(
+            self.session,
+            self,
+            viewport=self.viewport,
+            host=self,
+            language=lang,
+            theme_mode=theme,
+            initial_source_kind="general_mesher",
+            docked=True,
+            controls_provider=self.mesh_controls_dock.current_controls,
+        )
+        self.mesh_candidate_dock = create_dock(
+            self,
+            "meshCandidateDock",
+            "메시 생성 · 후보" if lang == "ko" else "Mesh generator",
+            self.mesh_candidate_panel,
+            Qt.DockWidgetArea.RightDockWidgetArea,
+            self._view_menu,
+        )
+        self.mesh_controls_dock.controls_changed.connect(self.mesh_candidate_panel.refresh_controls_badge)
+        self.mesh_candidate_panel.closeRequested.connect(self.mesh_candidate_dock.hide)
+
+        self.quality_repair_dock = QualityRepairDock(
+            self.session,
+            self,
+            viewport=self.viewport,
+            host=self,
+            language=lang,
+            theme_mode=theme,
+        )
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.quality_repair_dock)
+        self._view_menu.addAction(self.quality_repair_dock.toggleViewAction())
+
+        self.tabifyDockWidget(self.mesh_candidate_dock, self.mesh_controls_dock)
+        self.tabifyDockWidget(self.mesh_controls_dock, self.quality_repair_dock)
+
+        for dock in (self.mesh_candidate_dock, self.mesh_controls_dock, self.quality_repair_dock):
+            dock.hide()
+
+    def _show_right_dock(self, dock) -> None:
+        dock.show()
+        dock.raise_()
+        target_w = max(340, min(440, round(self.width() * 0.27)))
+        if dock.width() < 260:
+            self.resizeDocks([dock], [target_w], Qt.Orientation.Horizontal)
+
+    def open_mesh_candidate_dock(self, *, source_kind: str | None = "general_mesher"):
+        if source_kind is not None:
+            idx = self.mesh_candidate_panel.source_kind.findData(source_kind)
+            if idx >= 0 and self.mesh_candidate_panel.source_kind.currentIndex() != idx:
+                self.mesh_candidate_panel.source_kind.setCurrentIndex(idx)
+        self._show_right_dock(self.mesh_candidate_dock)
+        return self.mesh_candidate_dock
+
+    def open_mesh_controls(self):
+        self._show_right_dock(self.mesh_controls_dock)
+        return self.mesh_controls_dock
+
+    def open_quality_repair(self):
+        self.quality_repair_dock.refresh_from_host(force=False)
+        self._show_right_dock(self.quality_repair_dock)
+        return self.quality_repair_dock
 
     def _install_status(self):
         self.statusBar().addPermanentWidget(self.document_state)
