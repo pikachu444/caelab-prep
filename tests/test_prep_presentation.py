@@ -196,13 +196,26 @@ def test_wide_initial_sidebar_is_capped_and_later_resize_keeps_user_width(qt_wid
     window.resize(2560, 1369)
     window.show()
     qt_widgets.processEvents()
-    assert 330 <= window.model_dock.width() <= 350
-    assert 740 <= window.model_dock.width() + window.properties_dock.width() <= 760
+    # Default native workspace stacks properties_dock below model_dock (~340px wide max)
+    assert 320 <= window.model_dock.width() <= 350
+    assert window.properties_dock.geometry().top() >= window.model_dock.geometry().bottom() - 2
+    assert window.viewport_frame.width() >= 2180
     window.resizeDocks([window.model_dock], [260], Qt.Orientation.Horizontal)
     qt_widgets.processEvents()
     window.resize(2400, 1300)
     qt_widgets.processEvents()
     assert 250 <= window.model_dock.width() <= 270
+    window.close()
+
+    # Explicit BeidPrep reference presentation preserves 2-column horizontal sidebar sizing
+    beidprep = MainWindow(enable_viewport=False, presentation="beidprep")
+    beidprep.setWindowState(Qt.WindowState.WindowNoState)
+    beidprep.resize(2560, 1369)
+    beidprep.show()
+    qt_widgets.processEvents()
+    assert 330 <= beidprep.model_dock.width() <= 350
+    assert 740 <= beidprep.model_dock.width() + beidprep.properties_dock.width() <= 760
+    beidprep.close()
 
 
 def test_compact_material_inspector_fits_three_fields_and_unit_context(qt_widgets):

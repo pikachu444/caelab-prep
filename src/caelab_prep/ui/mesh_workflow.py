@@ -1403,19 +1403,46 @@ class StructuredRecipeBuilderDialog(QDialog):
         return True
 
 
-class MeshCandidateDialog(QDialog):
-    """Generate off the GUI thread, review, then commit once with a revision guard."""
+class MeshCandidatePanel(QWidget):
+    """Reusable meshing & candidate review panel (hosted in a dock or MeshCandidateDialog)."""
+
     adopted = Signal(object)
     sessionEvent = Signal(dict)
     generationProgress = Signal(str, int, int)
+    candidateStateChanged = Signal()
+    closeRequested = Signal()
 
-    def __init__(self, session, parent=None, *, enable_viewport=True, backend=None,
-                 language=None, theme_mode=None, initial_source_kind=None):
+    def __init__(
+        self,
+        session,
+        parent=None,
+        *,
+        viewport=None,
+        host=None,
+        backend=None,
+        language=None,
+        theme_mode=None,
+        initial_source_kind=None,
+        docked: bool = False,
+        controls_provider=None,
+    ):
         super().__init__(parent)
+        self.setObjectName("meshCandidatePanel")
         self.session = session
+        self._host = host if host is not None else parent
+        self._docked = bool(docked)
+        self._owns_viewport = not self._docked
+        self.viewport = viewport
         self.backend = backend
-        self.ui_language = _resolve_dialog_language(language, parent)
-        self.theme_mode = _resolve_dialog_theme(theme_mode, parent)
+        self._controls_provider = controls_provider
+        self._start_hook = None
+        self._completed_hook = None
+        self._failed_hook = None
+        self._accept_callback = None
+        self._reject_callback = None
+        self._unsubscribed = False
+        self.ui_language = _resolve_dialog_language(language, self._host)
+        self.theme_mode = _resolve_dialog_theme(theme_mode, self._host)
         self.candidate = None
         self.result = None
         self._task = None
@@ -1426,65 +1453,38 @@ class MeshCandidateDialog(QDialog):
         self._running_job = False
         self._replacement_plan = None
         self._review_generation = 0
+        self._task_review_generation = 0
         self._failing_criteria_ids: list[int] = []
         self._stamp = session.describe()
-        self.setWindowTitle("메시 — 후보 검토 및 채택" if self._ko() else "Mesh — review candidate")
         self._seed_recipe = None
         self._seed_source = None
         self._geometry_vertex_ids: list[str] = []
         self.division_edits = []
         self.geometry_edits = []
         self._geometry_dirty = False
-        self.setMinimumSize(820, 540)
-        available = self.screen().availableGeometry()
-        self.resize(min(1280, available.width() - 40), min(860, available.height() - 60))
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 8, 10, 8)
-        layout.setSpacing(6)
+
+        panel_layout = QVBoxLayout(self)
+        panel_layout.setContentsMargins(6 if self._docked else 8, 4 if self._docked else 6, 6 if self._docked else 8, 4 if self._docked else 6)
+        panel_layout.setSpacing(4 if self._docked else 6)
+
         preview_bar = QHBoxLayout()
-        self.preview_mode = QComboBox()
+        preview_bar.setSpacing(6)
+        self.preview_mode = QComboBox(self)
         self.preview_mode.addItem("물리 메시" if self._ko() else "Physical mesh", None)
         self.preview_mode.addItem("경계 표면" if self._ko() else "Boundary surfaces", 2)
         self.preview_mode.currentIndexChanged.connect(self.refresh_preview)
         preview_bar.addWidget(self.preview_mode)
-        self.pick_hint = QLabel("국부 세분화할 형상을 미리보기에서 클릭하세요." if self._ko()
-                                else "Click the preview to select an entity for local refinement.")
+        self.pick_hint = QLabel(
+            "국부 세분화할 형상을 미리보기에서 클릭하세요." if self._ko()
+            else "Click the preview to select an entity for local refinement.",
+            self,
+        )
         self.pick_hint.setWordWrap(True)
         preview_bar.addWidget(self.pick_hint, 1)
-        layout.addLayout(preview_bar)
-        split = QSplitter()
-        layout.addWidget(split, 1)
-        self.viewport = None
-        self.inspection_bar = None
-        if enable_viewport:
-            from .viewport import MeshViewport
-            self.viewport = MeshViewport(self)
-            self.viewport.diagnostic.connect(self._show_error)
-            self.viewport.entityPicked.connect(self.pick_entity)
-            if self.theme_mode == "dark":
-                self.viewport.set_theme_mode("dark")
-            self.inspection_bar = ViewportInspectionBar(
-                self.viewport,
-                self,
-                language=self.ui_language,
-                theme_mode=self.theme_mode,
-            )
-            viewport_host = QWidget(self)
-            viewport_col = QVBoxLayout(viewport_host)
-            viewport_col.setContentsMargins(0, 0, 0, 0)
-            viewport_col.setSpacing(0)
-            viewport_col.addWidget(self.inspection_bar)
-            viewport_col.addWidget(self.viewport, 1)
-            split.addWidget(viewport_host)
-        panel = QWidget()
-        panel.setObjectName("meshCandidatePanel")
-        self.mesh_candidate_panel = panel
-        panel_layout = QVBoxLayout(panel)
-        panel_layout.setContentsMargins(8, 6, 8, 6)
-        panel_layout.setSpacing(6)
+        panel_layout.addLayout(preview_bar)
 
         # Clean mode tab bar synchronized bidirectionally with self.source_kind
-        self.mode_tabs = QTabBar(panel)
+        self.mode_tabs = QTabBar(self)
         self.mode_tabs.setObjectName("meshModeTabs")
         self.mode_tabs.setExpanding(False)
         self.mode_tabs.setUsesScrollButtons(True)
@@ -1498,12 +1498,12 @@ class MeshCandidateDialog(QDialog):
             self.mode_tabs.addTab(ko_tab if self._ko() else en_tab)
         panel_layout.addWidget(self.mode_tabs)
 
-        self.mode_subtitle = QLabel(panel)
+        self.mode_subtitle = QLabel(self)
         self.mode_subtitle.setObjectName("propertySubtitle")
         self.mode_subtitle.setWordWrap(True)
         panel_layout.addWidget(self.mode_subtitle)
 
-        right_split = QSplitter(Qt.Orientation.Vertical, panel)
+        right_split = QSplitter(Qt.Orientation.Vertical, self)
         right_split.setObjectName("meshCandidateRightSplit")
         panel_layout.addWidget(right_split, 1)
 
@@ -1516,8 +1516,8 @@ class MeshCandidateDialog(QDialog):
         self.form = form
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-        form.setHorizontalSpacing(10)
-        form.setVerticalSpacing(5)
+        form.setHorizontalSpacing(8 if self._docked else 10)
+        form.setVerticalSpacing(3 if self._docked else 5)
         form_layout.addLayout(form)
         self.source_kind = QComboBox()
         self.source_kind.addItem("CAD / XAO", "cad_gmsh")
@@ -1583,7 +1583,7 @@ class MeshCandidateDialog(QDialog):
         form.addRow("CAD 좌표 단위" if self._ko() else "Declared unit", self.general_unit)
         self._general_unit_label = form.labelForField(self.general_unit)
 
-        self.general_dim_strat_widget = QWidget(panel)
+        self.general_dim_strat_widget = QWidget(self)
         dim_strat_layout = QHBoxLayout(self.general_dim_strat_widget)
         dim_strat_layout.setContentsMargins(0, 0, 0, 0)
         dim_strat_layout.setSpacing(6)
@@ -1596,7 +1596,7 @@ class MeshCandidateDialog(QDialog):
         form.addRow("차원 · 전략" if self._ko() else "Dimension · Strategy", self.general_dim_strat_widget)
         self._general_dim_strat_label = form.labelForField(self.general_dim_strat_widget)
 
-        self.general_order_msh_widget = QWidget(panel)
+        self.general_order_msh_widget = QWidget(self)
         ord_msh_layout = QHBoxLayout(self.general_order_msh_widget)
         ord_msh_layout.setContentsMargins(0, 0, 0, 0)
         ord_msh_layout.setSpacing(6)
@@ -1616,7 +1616,7 @@ class MeshCandidateDialog(QDialog):
         )
         form.addRow("", self.general_calculix)
 
-        self.general_sizing_widget = QWidget(panel)
+        self.general_sizing_widget = QWidget(self)
         sizing_row = QHBoxLayout(self.general_sizing_widget)
         sizing_row.setContentsMargins(0, 0, 0, 0)
         sizing_row.setSpacing(5)
@@ -1663,6 +1663,21 @@ class MeshCandidateDialog(QDialog):
             "기준 미충족 시 생성 차단 (엄격 모드)" if self._ko() else "Block generation on criteria failure (strict)"
         )
         form.addRow("", self.general_criteria_strict)
+
+        self.general_controls_widget = QWidget(self)
+        ctrl_row = QHBoxLayout(self.general_controls_widget)
+        ctrl_row.setContentsMargins(0, 0, 0, 0)
+        ctrl_row.setSpacing(6)
+        self.general_controls_badge = QLabel(self.general_controls_widget)
+        self.general_controls_badge.setObjectName("propertySubtitle")
+        self.general_controls_badge.setWordWrap(True)
+        self.general_controls_edit_button = QPushButton("상세 옵션…" if self._ko() else "Parameters…", self.general_controls_widget)
+        self.general_controls_edit_button.clicked.connect(self._open_controls_dock)
+        self.general_controls_edit_button.setVisible(hasattr(self._host, "open_mesh_controls"))
+        ctrl_row.addWidget(self.general_controls_badge, 1)
+        ctrl_row.addWidget(self.general_controls_edit_button)
+        form.addRow("상세 메시 옵션" if self._ko() else "Mesh parameters", self.general_controls_widget)
+        self._general_controls_label = form.labelForField(self.general_controls_widget)
 
         # CAELab Mesher V3 specific controls
         self.v3_solver_target = QComboBox()
@@ -1790,7 +1805,7 @@ class MeshCandidateDialog(QDialog):
         self.advanced_toggle.setObjectName("advancedToggle")
         self.advanced_toggle.setCheckable(True)
         form_layout.addWidget(self.advanced_toggle)
-        self.advanced_panel = QWidget(panel)
+        self.advanced_panel = QWidget(self)
         adv_form = QFormLayout(self.advanced_panel)
         adv_form.setContentsMargins(6, 2, 0, 2)
         adv_form.setHorizontalSpacing(10)
@@ -1826,7 +1841,7 @@ class MeshCandidateDialog(QDialog):
         right_split.addWidget(param_widget)
 
         # Keep Generate/Cancel action bar always visible between top parameters and bottom results
-        gen_bar = QWidget(panel)
+        gen_bar = QWidget(self)
         gen_bar_layout = QVBoxLayout(gen_bar)
         gen_bar_layout.setContentsMargins(0, 2, 4, 2)
         gen_bar_layout.setSpacing(3)
@@ -1851,6 +1866,7 @@ class MeshCandidateDialog(QDialog):
         gen_bar_layout.addWidget(self.progress_widget)
 
         results_scroll = QScrollArea(right_split)
+        self.results_scroll = results_scroll
         results_scroll.setFrameShape(QFrame.Shape.NoFrame)
         results_scroll.setWidgetResizable(True)
         results_widget = QWidget()
@@ -2000,13 +2016,11 @@ class MeshCandidateDialog(QDialog):
         right_split.addWidget(bottom_host)
         right_split.setStretchFactor(0, 0)
         right_split.setStretchFactor(1, 1)
-        right_split.setSizes([272, 498])
-        split.addWidget(panel)
-        split.setSizes([700, 580])
-        self.error = QLabel()
+        right_split.setSizes([250, 520] if self._docked else [272, 498])
+        self.error = QLabel(self)
         self.error.setWordWrap(True)
         self.error.setObjectName("inputError")
-        layout.addWidget(self.error)
+        panel_layout.addWidget(self.error)
         buttons = QHBoxLayout()
         buttons.addStretch()
         self.workspace_preview_button = QPushButton(
@@ -2014,7 +2028,7 @@ class MeshCandidateDialog(QDialog):
         )
         self.workspace_preview_button.setObjectName("workspacePreviewButton")
         self.workspace_preview_button.clicked.connect(self.send_to_workspace_preview)
-        self.workspace_preview_button.setVisible(hasattr(parent, "preview_candidate_mesh"))
+        self.workspace_preview_button.setVisible(not self._docked and hasattr(self._host, "preview_candidate_mesh"))
         self.workspace_preview_button.setEnabled(False)
         self.review_button = QPushButton("교체 검토" if self._ko() else "Review replacement")
         self.review_button.clicked.connect(self.review_replacement)
@@ -2022,13 +2036,14 @@ class MeshCandidateDialog(QDialog):
         self.adopt_button.setObjectName("primaryAction")
         self.adopt_button.setEnabled(False)
         self.close_button = QPushButton("닫기" if self._ko() else "Close")
+        self.close_button.setVisible(not self._docked)
         self.adopt_button.clicked.connect(self.adopt)
-        self.close_button.clicked.connect(self.reject)
+        self.close_button.clicked.connect(self.closeRequested.emit)
         buttons.addWidget(self.workspace_preview_button)
         buttons.addWidget(self.review_button)
         buttons.addWidget(self.adopt_button)
         buttons.addWidget(self.close_button)
-        layout.addLayout(buttons)
+        panel_layout.addLayout(buttons)
 
         self.mode_tabs.currentChanged.connect(self._mode_tab_changed)
         self.source_kind.currentIndexChanged.connect(self._source_changed)
@@ -2055,11 +2070,11 @@ class MeshCandidateDialog(QDialog):
         self.local_entity.currentIndexChanged.connect(self._local_selection_changed)
         self.generationProgress.connect(self._on_generation_progress, Qt.ConnectionType.QueuedConnection)
         self.sessionEvent.connect(self._session_changed)
-        self._unsubscribe = session.subscribe(self.sessionEvent.emit)
+        self._unsubscribe_fn = session.subscribe(self.sessionEvent.emit)
         self.destroyed.connect(self._unsubscribe)
-        self.finished.connect(self._finished)
         self._sync_general_strategies()
         self._sync_general_criteria_strict()
+        self.refresh_controls_badge()
         if self.theme_mode == "dark" or theme_mode is not None or self._ko():
             self.apply_theme_mode(self.theme_mode)
         if initial_source_kind is not None:
@@ -2069,6 +2084,47 @@ class MeshCandidateDialog(QDialog):
         self._sync_mode_tabs()
         self._source_controls()
         self._sync_adoption()
+
+    def _unsubscribe(self, *_args):
+        if not getattr(self, "_unsubscribed", False):
+            self._unsubscribed = True
+            self._unsubscribe_fn()
+
+    def set_controls_provider(self, provider) -> None:
+        self._controls_provider = provider
+        self.refresh_controls_badge()
+
+    def _open_controls_dock(self) -> None:
+        if self._host is not None and hasattr(self._host, "open_mesh_controls"):
+            self._host.open_mesh_controls()
+
+    def _active_mesh_controls(self):
+        if not callable(self._controls_provider):
+            return None
+        controls = self._controls_provider()
+        if controls is not None:
+            controls.to_dict()
+        return controls
+
+    def refresh_controls_badge(self, *_args) -> None:
+        ko = self._ko()
+        try:
+            controls = self._active_mesh_controls()
+        except Exception:
+            controls = None
+        if controls is None:
+            self.general_controls_badge.setText("전역 기준 크기 사용 (국부 규칙 없음)" if ko else "Global size only (0 local rules)")
+            return
+        n_rules = (
+            len(controls.edge_divisions)
+            + len(controls.washers)
+            + len(controls.curvature)
+            + len(controls.entity_sizing)
+            + (1 if controls.protection is not None else 0)
+        )
+        self.general_controls_badge.setText(
+            f"적용된 국부 크기 규칙 {n_rules}건" if ko else f"{n_rules} local sizing rule(s) active"
+        )
 
     def _ko(self) -> bool:
         return self.ui_language == "ko"
@@ -2173,8 +2229,13 @@ class MeshCandidateDialog(QDialog):
         self.progress_stage_label.setText(ko_txt if ko else en_txt)
         self.progress_widget.show()
 
+    def _active_viewport(self):
+        if self._docked and self._host is not None:
+            return getattr(self._host, "viewport", None)
+        return self.viewport
+
     def _highlight_failing_criteria_cells(self) -> None:
-        if self.viewport is None or self.candidate is None or not self._failing_criteria_ids:
+        if self._active_viewport() is None or self.candidate is None or not self._failing_criteria_ids:
             return
         self._highlight(list(self._failing_criteria_ids))
 
@@ -2190,7 +2251,7 @@ class MeshCandidateDialog(QDialog):
         )
 
     def send_to_workspace_preview(self) -> bool:
-        host = self.parent()
+        host = self._host
         if self.candidate is None or host is None or not hasattr(host, "preview_candidate_mesh"):
             return False
         ko = self._ko()
@@ -2222,18 +2283,15 @@ class MeshCandidateDialog(QDialog):
             QWidget.update(child)
         for ve in self.geometry_edits:
             _style_vector_edit(ve, self.theme_mode)
-        if self.viewport is not None and hasattr(self.viewport, "set_theme_mode"):
+        if self._owns_viewport and self.viewport is not None and hasattr(self.viewport, "set_theme_mode"):
             self.viewport.set_theme_mode(self.theme_mode)
         self._update_timestep_notice()
-        if self.inspection_bar is not None:
-            self.inspection_bar.apply_theme_mode(self.theme_mode)
         if self.candidate is not None and self.readout_frame.isVisible():
             self._update_readout_card(self.candidate)
 
     def apply_ui_language(self, lang: str) -> None:
         self.ui_language = "ko" if str(lang).strip().lower() == "ko" else "en"
         ko = self._ko()
-        self.setWindowTitle("메시 — 후보 검토 및 채택" if ko else "Mesh — review candidate")
         with QSignalBlocker(self.preview_mode):
             self.preview_mode.setItemText(0, "물리 메시" if ko else "Physical mesh")
             self.preview_mode.setItemText(1, "경계 표면" if ko else "Boundary surfaces")
@@ -2295,6 +2353,9 @@ class MeshCandidateDialog(QDialog):
         self._general_order_msh_label.setText("요소 차수 · 형식" if ko else "Order · MSH")
         self._general_sizing_label.setText("무차원 크기" if ko else "Relative sizing")
         self._general_criteria_label.setText("품질 기준 프로파일" if ko else "Criteria profile")
+        self._general_controls_label.setText("상세 메시 옵션" if ko else "Mesh parameters")
+        self.general_controls_edit_button.setText("상세 옵션…" if ko else "Parameters…")
+        self.refresh_controls_badge()
         self._general_seed_label.setText("난수 시드" if ko else "Seed")
         self._toggle_advanced(self.advanced_toggle.isChecked())
         self.highlight_failing_button.setText("불합격 요소 3D 강조" if ko else "Highlight failing elements")
@@ -2357,8 +2418,6 @@ class MeshCandidateDialog(QDialog):
         self.workspace_preview_button.setText("워크스페이스 3D 뷰로 보내기" if ko else "Inspect in workspace 3D")
         self.review_button.setText("교체 검토" if ko else "Review replacement")
         self.close_button.setText("닫기" if ko else "Close")
-        if self.inspection_bar is not None:
-            self.inspection_bar.apply_ui_language(self.ui_language)
         if self._seed_recipe is not None and self.geometry_edits:
             if "patches" in self._seed_recipe:
                 for row_idx, vid in enumerate(self._geometry_vertex_ids):
@@ -2536,8 +2595,8 @@ class MeshCandidateDialog(QDialog):
         replacement = bool(self._selected_parts())
         has_candidate = not self._running_job and self._task is None and self.candidate is not None
         ready = has_candidate and self._candidate_supports_session_adoption()
-        self.workspace_preview_button.setVisible(hasattr(self.parent(), "preview_candidate_mesh"))
-        self.workspace_preview_button.setEnabled(has_candidate and hasattr(self.parent(), "preview_candidate_mesh"))
+        self.workspace_preview_button.setVisible(not self._docked and hasattr(self._host, "preview_candidate_mesh"))
+        self.workspace_preview_button.setEnabled(has_candidate and not self._docked and hasattr(self._host, "preview_candidate_mesh"))
         self.review_button.setVisible(replacement)
         self.review_button.setEnabled(ready)
         self.replacement_details.setVisible(replacement)
@@ -2592,6 +2651,9 @@ class MeshCandidateDialog(QDialog):
         if not self._adopting and any(event.get(key) != self._stamp.get(key)
                 for key in ("document_id", "revision", "document_epoch")):
             self._invalidate_replacement()
+            if self._docked and self._task is None:
+                self._stamp = self.session.describe()
+                self._fill_references()
 
     def _finished(self, _):
         self._invalidate_replacement()
@@ -2655,11 +2717,14 @@ class MeshCandidateDialog(QDialog):
             lbl.setVisible(general)
         self.general_calculix.setVisible(general)
         self.general_criteria_strict.setVisible(general)
+        self.general_controls_widget.setVisible(general)
+        self._general_controls_label.setVisible(general)
         self.general_seed.setVisible(general)
         self._general_seed_label.setVisible(general)
         if general:
             self._sync_general_strategies()
             self._sync_general_criteria_strict()
+            self.refresh_controls_badge()
 
         self.source_unit.setVisible(revolved)
         self._source_unit_label.setVisible(revolved)
@@ -2765,6 +2830,7 @@ class MeshCandidateDialog(QDialog):
         self.layers.setVisible(hex_layers)
         self.form.labelForField(self.layers).setVisible(hex_layers)
         self._sync_geometry()
+        self.candidateStateChanged.emit()
         if ko:
             if general:
                 self.pick_hint.setText("3D 미리보기에서 파트를 클릭해 강조하고 단면 절단·요소 계열 색상을 확인하세요.")
@@ -2815,6 +2881,7 @@ class MeshCandidateDialog(QDialog):
         self._source_controls()
 
     def _invalidate_candidate(self, *, keep_entities=False):
+        had_candidate = self.candidate is not None
         self._invalidate_replacement()
         self.candidate = None
         self._failing_criteria_ids = []
@@ -2847,7 +2914,10 @@ class MeshCandidateDialog(QDialog):
                     None,
                 )
             self.local_entity.blockSignals(False)
-        if self.viewport:
+        if self._docked:
+            if had_candidate and self._host is not None and getattr(self._host, "_candidate_preview", None):
+                self._host.clear_candidate_preview()
+        elif self.viewport:
             self.viewport.set_mesh({"points": [], "node_ids": [], "cells": []})
         if not self._presenting:
             self._fill_references()
@@ -3005,6 +3075,7 @@ class MeshCandidateDialog(QDialog):
             self.error.setText(_format_v3_failure(error, ko=self._ko()))
         else:
             self.error.setText(str(error))
+        self.candidateStateChanged.emit()
 
     def _candidate_element_kind(self) -> str | None:
         if self.candidate is not None:
@@ -3034,6 +3105,11 @@ class MeshCandidateDialog(QDialog):
             box.addItem(placeholder, None)
         self.replace.blockSignals(True)
         self.replace.clear()
+        if not self.session.describe().get("document_id"):
+            for box in (self.material, self.section):
+                box.blockSignals(False)
+            self.replace.blockSignals(False)
+            return
         element_kind = self._candidate_element_kind()
         for card in self.session.assignable_materials(element_kind=element_kind):
             label = f"{card['title'] or card['keyword']}  [{card['keyword']}]"
@@ -3144,8 +3220,14 @@ class MeshCandidateDialog(QDialog):
             for widget in (self.dimension, self.policy, self.local_size, self.length, self.replace):
                 widget.setEnabled(False)
         self._sync_geometry()
+        self.candidateStateChanged.emit()
 
     def _start(self, function):
+        if self._start_hook is not None:
+            return self._start_hook(function)
+        return self._start_impl(function)
+
+    def _start_impl(self, function):
         if self._task is not None:
             return False
         if not self._adopting and not self._reviewing:
@@ -3170,17 +3252,29 @@ class MeshCandidateDialog(QDialog):
                 if self._ko()
                 else "Generating or inspecting a candidate. The model is unchanged."
             )
-            if self.viewport:
+            if not self._docked and self.viewport:
                 self.viewport.set_mesh({"points": [], "node_ids": [], "cells": []})
         self.error.clear()
         self._cancel.clear()
         self._running(True)
         task = FileTask(function)
         self._task = task
-        task.signals.complete.connect(self._completed)
-        task.signals.failed.connect(self._failed)
+        task.signals.complete.connect(self._dispatch_completed)
+        task.signals.failed.connect(self._dispatch_failed)
         QThreadPool.globalInstance().start(task)
         return True
+
+    def _dispatch_completed(self, candidate):
+        if self._completed_hook is not None:
+            self._completed_hook(candidate)
+        else:
+            self._completed(candidate)
+
+    def _dispatch_failed(self, exc):
+        if self._failed_hook is not None:
+            self._failed_hook(exc)
+        else:
+            self._failed(exc)
 
     def generate(self):
         if self._geometry_dirty:
@@ -3215,6 +3309,7 @@ class MeshCandidateDialog(QDialog):
                 seed = int(self.general_seed.numeric_value()) if self.general_seed.text().strip() else 17
                 from ..application.general_mesher import GeneralMeshOptions, generate_general_mesh_candidate
 
+                controls = self._active_mesh_controls()
                 opts = GeneralMeshOptions(
                     dimension=int(self.general_dimension.currentData() or 3),
                     strategy=str(self.general_strategy.currentData() or "auto"),
@@ -3228,6 +3323,7 @@ class MeshCandidateDialog(QDialog):
                     declared_unit=self.general_unit.currentData(),
                     criteria_profile=self.general_criteria_profile.currentData(),
                     criteria_strict=bool(self.general_criteria_strict.isChecked()),
+                    controls=controls,
                 )
             except Exception as exc:
                 self._show_error(exc)
@@ -3428,7 +3524,21 @@ class MeshCandidateDialog(QDialog):
             self._adopting = False
             self.result = candidate
             self.adopted.emit(self.result)
-            self.accept()
+            if self._docked:
+                self.close_button.setEnabled(True)
+                self._running(False)
+                self.summary.setText(
+                    "후보 메시가 모델에 채택되었습니다." if self._ko() else "Candidate mesh adopted into the model."
+                )
+                if self._host is not None and hasattr(self._host, "refresh_document"):
+                    self._host.refresh_document(rebuild_viewport=True)
+                    if self.result and self.result.get("mesh_relationships", {}).get("stale_targets"):
+                        if hasattr(self._host, "open_prepared_mesh"):
+                            dlg = self._host.open_prepared_mesh()
+                            if dlg is not None and hasattr(dlg, "tabs"):
+                                dlg.tabs.setCurrentIndex(1)
+            elif callable(self._accept_callback):
+                self._accept_callback()
             return
         if self._reviewing:
             self._reviewing = False
@@ -3438,7 +3548,8 @@ class MeshCandidateDialog(QDialog):
                 self.session.cancel_cad_mesh_replacement(candidate["plan_id"])
                 self._running(False)
                 if self._closing:
-                    super().reject()
+                    if callable(self._reject_callback):
+                        self._reject_callback()
                 else:
                     self._show_error("The model or replacement inputs changed. Review the replacement again.")
                 return
@@ -3461,7 +3572,8 @@ class MeshCandidateDialog(QDialog):
             self._running(False)
             return
         if self._closing:
-            super().reject()
+            if callable(self._reject_callback):
+                self._reject_callback()
             return
         if self._cancel.is_set():
             self._running(False)
@@ -3476,7 +3588,10 @@ class MeshCandidateDialog(QDialog):
             self.candidate = None
             self.quality.setRowCount(0)
             self.readout_frame.hide()
-            if self.viewport:
+            if self._docked:
+                if self._host is not None and getattr(self._host, "_candidate_preview", None):
+                    self._host.clear_candidate_preview()
+            elif self.viewport:
                 self.viewport.set_mesh({"points": [], "node_ids": [], "cells": []})
         self._task = None
         self._adopting = self._reviewing = False
@@ -3484,7 +3599,8 @@ class MeshCandidateDialog(QDialog):
         self._invalidate_replacement()
         self._running(False)
         if self._closing:
-            super().reject()
+            if callable(self._reject_callback):
+                self._reject_callback()
             return
         if getattr(exc, "code", None) in ("generation_cancelled", "cancelled"):
             self.summary.setText("생성이 취소되었습니다. 모델은 변경되지 않았습니다." if self._ko() else "Generation cancelled. The model is unchanged.")
@@ -3706,6 +3822,7 @@ class MeshCandidateDialog(QDialog):
             self._presenting = False
         self._update_timestep_notice()
         self._sync_adoption()
+        self.candidateStateChanged.emit()
 
     def _present_candidate(self, candidate):
         from ..adapters.mesher_v3.native_export import MeshResult
@@ -4041,26 +4158,47 @@ class MeshCandidateDialog(QDialog):
         self.adopt_button.setEnabled(candidate.quality.passed)
 
     def refresh_preview(self):
-        if self.viewport is not None and self.candidate is not None:
-            cand_dim = getattr(self.candidate, "dimension", 3) if not self._hybrid() else 3
-            dimension = self.preview_mode.currentData() or cand_dim
-            self.viewport.set_mesh(candidate_projection(self.candidate, dimension=dimension))
-            if self._structured() and self.candidate.dimension == 2:
-                from ..application.structured_geometry import sub, validate_recipe
-                source = validate_recipe(json.loads(self.candidate.recipe_json))
-                corners = source["singles"][0]["corners"]
-                # An arbitrary isometric direction can be edge-on to an oblique patch.
-                self.viewport.orient_view(source["source_normal"], sub(corners[3], corners[0]))
+        if self.candidate is None:
+            return
+        cand_dim = getattr(self.candidate, "dimension", 3) if not self._hybrid() else 3
+        dimension = self.preview_mode.currentData() or cand_dim
+        projection = candidate_projection(self.candidate, dimension=dimension)
+        if self._docked and self._host is not None and hasattr(self._host, "preview_candidate_mesh"):
+            ko = self._ko()
+            src_name = Path(self.source.text()).name if self.source.text().strip() else ""
+            if self._general() or type(self.candidate).__name__ == "GeneralMesherCandidate":
+                title = f"{src_name} — 범용 CAD 메셔" if ko else f"{src_name} — General CAD Mesher"
+            elif isinstance(self.candidate, MesherV3Candidate) or self._v3():
+                title = f"{src_name} — CAELab 메시 V3" if ko else f"{src_name} — CAELab Mesher V3"
+            elif self._hybrid():
+                title = f"{src_name} — 하이브리드 육면체 코어" if ko else f"{src_name} — Hybrid Hex-Core"
+            elif self._revolved():
+                title = f"{src_name} — 회전 다중 블록 스윕 (Hex8)" if ko else f"{src_name} — Revolved Sweep (Hex8)"
+            else:
+                title = src_name or None
+            self._host.preview_candidate_mesh(projection, title=title.strip(" —") if title else None)
+            vp = self._active_viewport()
+        else:
+            vp = self.viewport
+            if vp is not None:
+                vp.set_mesh(projection)
+        if vp is not None and self._structured() and self.candidate.dimension == 2:
+            from ..application.structured_geometry import sub, validate_recipe
+            source = validate_recipe(json.loads(self.candidate.recipe_json))
+            corners = source["singles"][0]["corners"]
+            # An arbitrary isometric direction can be edge-on to an oblique patch.
+            vp.orient_view(source["source_normal"], sub(corners[3], corners[0]))
 
     def _highlight(self, ids):
-        if self.viewport is None or self.candidate is None:
+        vp = self._active_viewport()
+        if vp is None or self.candidate is None:
             return
         native = _unwrap_native_mesh(self.candidate)
         mesh_uuid = native.mesh_uuid if native is not None else self.candidate.mesh_uuid
         geo_uuid = (native.geometry_resource_uuid if native is not None else self.candidate.geometry_resource_uuid) or mesh_uuid
         cand_dim = getattr(self.candidate, "dimension", 3) if not self._hybrid() else 3
         active_dim = int(self.preview_mode.currentData() or cand_dim)
-        self.viewport.set_selection({
+        vp.set_selection({
             "document_id": mesh_uuid,
             "document_epoch": mesh_uuid,
             "projection_revision": active_dim,
@@ -4102,9 +4240,10 @@ class MeshCandidateDialog(QDialog):
         if self.preview_mode.currentIndex() != desired:
             self.preview_mode.setCurrentIndex(desired)
         self._highlight(list(part.element_ids))
+        vp = self._active_viewport()
         if self._ko():
             suffix = (
-                ("분할 수는 레시피에서 정의됩니다." if self.viewport else "3D 미리보기가 비활성화되어 있습니다.")
+                ("분할 수는 레시피에서 정의됩니다." if vp else "3D 미리보기가 비활성화되어 있습니다.")
                 if self._structured()
                 else "단면 절단 또는 요소 계열 색상으로 내부 품질을 확인하세요."
                 if (cand_is_v3 or self._hybrid() or self._revolved())
@@ -4113,7 +4252,7 @@ class MeshCandidateDialog(QDialog):
             self.pick_hint.setText(f"{part.name} ({part.dimension}D) 선택됨. {suffix}")
         else:
             suffix = (
-                ("Seeds are defined in the recipe." if self.viewport else "3D preview is disabled.")
+                ("Seeds are defined in the recipe." if vp else "3D preview is disabled.")
                 if self._structured()
                 else "Use section cut or element-family coloring to inspect internal cells."
                 if (cand_is_v3 or self._hybrid() or self._revolved())
@@ -4123,7 +4262,7 @@ class MeshCandidateDialog(QDialog):
 
     def highlight_quality(self):
         if (
-            self.viewport is None
+            self._active_viewport() is None
             or self.candidate is None
             or self._structured()
             or isinstance(self.candidate, MesherV3Candidate)
@@ -4199,7 +4338,7 @@ class MeshCandidateDialog(QDialog):
         return self._start(lambda: self.session.plan_cad_mesh_replacement(mesh,
             replace_part_ids=parts, material_id=material, property_id=section))
 
-    def reject(self):
+    def request_close(self):
         if self._adopting:
             return
         self._invalidate_replacement()
@@ -4209,15 +4348,281 @@ class MeshCandidateDialog(QDialog):
             self.cancel_job.setEnabled(False)
             self.error.setText("메시 생성 워커를 중지하는 중…" if self._ko() else "Stopping the mesh worker…")
             return
-        super().reject()
+        if callable(self._reject_callback):
+            self._reject_callback()
+        else:
+            self.closeRequested.emit()
+
+
+def _panel_prop(attr: str) -> property:
+    return property(
+        lambda self: getattr(self.mesh_candidate_panel, attr),
+        lambda self, value: setattr(self.mesh_candidate_panel, attr, value),
+    )
+
+
+class MeshCandidateDialog(QDialog):
+    """Backward-compatible modal dialog wrapping (MeshViewport + MeshCandidatePanel)."""
+
+    adopted = Signal(object)
+    sessionEvent = Signal(dict)
+    generationProgress = Signal(str, int, int)
+
+    candidate = _panel_prop("candidate")
+    result = _panel_prop("result")
+    backend = _panel_prop("backend")
+    _task = _panel_prop("_task")
+    _cancel = _panel_prop("_cancel")
+    _closing = _panel_prop("_closing")
+    _adopting = _panel_prop("_adopting")
+    _reviewing = _panel_prop("_reviewing")
+    _presenting = _panel_prop("_presenting")
+    _running_job = _panel_prop("_running_job")
+    _replacement_plan = _panel_prop("_replacement_plan")
+    _review_generation = _panel_prop("_review_generation")
+    _task_review_generation = _panel_prop("_task_review_generation")
+    _failing_criteria_ids = _panel_prop("_failing_criteria_ids")
+    _stamp = _panel_prop("_stamp")
+    _seed_recipe = _panel_prop("_seed_recipe")
+    _seed_source = _panel_prop("_seed_source")
+    _geometry_vertex_ids = _panel_prop("_geometry_vertex_ids")
+    division_edits = _panel_prop("division_edits")
+    geometry_edits = _panel_prop("geometry_edits")
+    _geometry_dirty = _panel_prop("_geometry_dirty")
+    _timestep_report = _panel_prop("_timestep_report")
+    ui_language = _panel_prop("ui_language")
+    theme_mode = _panel_prop("theme_mode")
+
+    preview_mode = _panel_prop("preview_mode")
+    pick_hint = _panel_prop("pick_hint")
+    mode_tabs = _panel_prop("mode_tabs")
+    mode_subtitle = _panel_prop("mode_subtitle")
+    form = _panel_prop("form")
+    source_kind = _panel_prop("source_kind")
+    source = _panel_prop("source")
+    output = _panel_prop("output")
+    source_unit = _panel_prop("source_unit")
+    general_unit = _panel_prop("general_unit")
+    general_dim_strat_widget = _panel_prop("general_dim_strat_widget")
+    general_dimension = _panel_prop("general_dimension")
+    general_strategy = _panel_prop("general_strategy")
+    general_order_msh_widget = _panel_prop("general_order_msh_widget")
+    general_order = _panel_prop("general_order")
+    general_msh_version = _panel_prop("general_msh_version")
+    general_calculix = _panel_prop("general_calculix")
+    general_sizing_widget = _panel_prop("general_sizing_widget")
+    general_h_max_rel = _panel_prop("general_h_max_rel")
+    general_deviation = _panel_prop("general_deviation")
+    general_gradation = _panel_prop("general_gradation")
+    general_criteria_profile = _panel_prop("general_criteria_profile")
+    general_criteria_strict = _panel_prop("general_criteria_strict")
+    general_controls_widget = _panel_prop("general_controls_widget")
+    general_controls_badge = _panel_prop("general_controls_badge")
+    general_controls_edit_button = _panel_prop("general_controls_edit_button")
+    general_seed = _panel_prop("general_seed")
+    v3_solver_target = _panel_prop("v3_solver_target")
+    v3_mode = _panel_prop("v3_mode")
+    v3_order = _panel_prop("v3_order")
+    allow_tet_fallback = _panel_prop("allow_tet_fallback")
+    size = _panel_prop("size")
+    dimension = _panel_prop("dimension")
+    policy = _panel_prop("policy")
+    local_entity = _panel_prop("local_entity")
+    local_size = _panel_prop("local_size")
+    new_recipe_button = _panel_prop("new_recipe_button")
+    project_recipe_button = _panel_prop("project_recipe_button")
+    load_divisions_button = _panel_prop("load_divisions_button")
+    divisions = _panel_prop("divisions")
+    layers = _panel_prop("layers")
+    geometry_toggle = _panel_prop("geometry_toggle")
+    geometry_panel = _panel_prop("geometry_panel")
+    geometry_hint = _panel_prop("geometry_hint")
+    geometry_form = _panel_prop("geometry_form")
+    fork_button = _panel_prop("fork_button")
+    advanced_toggle = _panel_prop("advanced_toggle")
+    advanced_panel = _panel_prop("advanced_panel")
+    generate_button = _panel_prop("generate_button")
+    cancel_job = _panel_prop("cancel_job")
+    open_button = _panel_prop("open_button")
+    progress_widget = _panel_prop("progress_widget")
+    progress_bar = _panel_prop("progress_bar")
+    progress_stage_label = _panel_prop("progress_stage_label")
+    results_scroll = _panel_prop("results_scroll")
+    summary = _panel_prop("summary")
+    readout_frame = _panel_prop("readout_frame")
+    readout_title = _panel_prop("readout_title")
+    family_counts_label = _panel_prop("family_counts_label")
+    volume_error_label = _panel_prop("volume_error_label")
+    jacobian_sicn_label = _panel_prop("jacobian_sicn_label")
+    ccx_gate_badge = _panel_prop("ccx_gate_badge")
+    radioss_gate_badge = _panel_prop("radioss_gate_badge")
+    general_phase_card = _panel_prop("general_phase_card")
+    general_phase_title = _panel_prop("general_phase_title")
+    general_hybrid_label = _panel_prop("general_hybrid_label")
+    general_high_order_label = _panel_prop("general_high_order_label")
+    general_criteria_label = _panel_prop("general_criteria_label")
+    highlight_failing_button = _panel_prop("highlight_failing_button")
+    timestep_notice = _panel_prop("timestep_notice")
+    quality = _panel_prop("quality")
+    adopt_form = _panel_prop("adopt_form")
+    length = _panel_prop("length")
+    material = _panel_prop("material")
+    section = _panel_prop("section")
+    replace = _panel_prop("replace")
+    replacement_details = _panel_prop("replacement_details")
+    replacement_reviewed = _panel_prop("replacement_reviewed")
+    error = _panel_prop("error")
+    workspace_preview_button = _panel_prop("workspace_preview_button")
+    review_button = _panel_prop("review_button")
+    adopt_button = _panel_prop("adopt_button")
+    close_button = _panel_prop("close_button")
+
+    def __init__(
+        self,
+        session,
+        parent=None,
+        *,
+        enable_viewport=True,
+        backend=None,
+        language=None,
+        theme_mode=None,
+        initial_source_kind=None,
+        controls_provider=None,
+    ):
+        super().__init__(parent)
+        self.session = session
+        ui_language = _resolve_dialog_language(language, parent)
+        theme = _resolve_dialog_theme(theme_mode, parent)
+        if controls_provider is None and parent is not None and hasattr(parent, "mesh_controls_dock"):
+            controls_provider = parent.mesh_controls_dock.current_controls
+        self.setWindowTitle("메시 — 후보 검토 및 채택" if ui_language == "ko" else "Mesh — review candidate")
+        self.setMinimumSize(820, 540)
+        available = self.screen().availableGeometry()
+        self.resize(min(1280, available.width() - 40), min(860, available.height() - 60))
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setSpacing(4)
+        split = QSplitter(self)
+        layout.addWidget(split, 1)
+
+        viewport = None
+        self.inspection_bar = None
+        if enable_viewport:
+            from .viewport import MeshViewport
+            viewport = MeshViewport(self)
+            if theme == "dark":
+                viewport.set_theme_mode("dark")
+            self.inspection_bar = ViewportInspectionBar(
+                viewport,
+                self,
+                language=ui_language,
+                theme_mode=theme,
+            )
+            viewport_host = QWidget(self)
+            viewport_col = QVBoxLayout(viewport_host)
+            viewport_col.setContentsMargins(0, 0, 0, 0)
+            viewport_col.setSpacing(0)
+            viewport_col.addWidget(self.inspection_bar)
+            viewport_col.addWidget(viewport, 1)
+            split.addWidget(viewport_host)
+
+        self.mesh_candidate_panel = MeshCandidatePanel(
+            session,
+            self,
+            viewport=viewport,
+            host=parent,
+            backend=backend,
+            language=ui_language,
+            theme_mode=theme,
+            initial_source_kind=initial_source_kind,
+            docked=False,
+            controls_provider=controls_provider,
+        )
+        self.mesh_candidate_panel._start_hook = self._start
+        self.mesh_candidate_panel._completed_hook = self._completed
+        self.mesh_candidate_panel._failed_hook = self._failed
+        self.mesh_candidate_panel._accept_callback = self.accept
+        self.mesh_candidate_panel._reject_callback = lambda: super(MeshCandidateDialog, self).reject()
+
+        if viewport is not None:
+            viewport.diagnostic.connect(self.mesh_candidate_panel._show_error)
+            viewport.entityPicked.connect(self.mesh_candidate_panel.pick_entity)
+
+        self.mesh_candidate_panel.adopted.connect(self.adopted.emit)
+        self.mesh_candidate_panel.sessionEvent.connect(self.sessionEvent.emit)
+        self.mesh_candidate_panel.generationProgress.connect(self.generationProgress.emit)
+        self.mesh_candidate_panel.closeRequested.connect(self.reject)
+        self.finished.connect(self._finished)
+
+        split.addWidget(self.mesh_candidate_panel)
+        if enable_viewport:
+            split.setSizes([700, 580])
+
+        if theme == "dark" or theme_mode is not None or ui_language == "ko":
+            self.apply_theme_mode(theme)
+
+    @property
+    def viewport(self):
+        return self.mesh_candidate_panel.viewport
+
+    @viewport.setter
+    def viewport(self, value) -> None:
+        self.mesh_candidate_panel.viewport = value
+
+    def __getattr__(self, name: str):
+        panel = self.__dict__.get("mesh_candidate_panel")
+        if panel is not None and hasattr(panel, name):
+            return getattr(panel, name)
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+    def _start(self, function):
+        return self.mesh_candidate_panel._start_impl(function)
+
+    def _completed(self, candidate):
+        self.mesh_candidate_panel._completed(candidate)
+
+    def _failed(self, exc):
+        self.mesh_candidate_panel._failed(exc)
+
+    def apply_theme_mode(self, mode: str) -> None:
+        self.mesh_candidate_panel.apply_theme_mode(mode)
+        resolved = self.mesh_candidate_panel.theme_mode
+        qss = build_stylesheet(resolved)
+        if resolved == "light" and self.mesh_candidate_panel._ko():
+            qss += "\nQWidget { font-family: 'Malgun Gothic', 'Segoe UI'; }\n"
+        self.setStyleSheet(qss)
+        self.style().unpolish(self)
+        self.style().polish(self)
+        if self.viewport is not None and hasattr(self.viewport, "set_theme_mode"):
+            self.viewport.set_theme_mode(resolved)
+        if self.inspection_bar is not None:
+            self.inspection_bar.apply_theme_mode(resolved)
+
+    def apply_ui_language(self, lang: str) -> None:
+        self.mesh_candidate_panel.apply_ui_language(lang)
+        ko = self.mesh_candidate_panel._ko()
+        self.setWindowTitle("메시 — 후보 검토 및 채택" if ko else "Mesh — review candidate")
+        if self.inspection_bar is not None:
+            self.inspection_bar.apply_ui_language(self.mesh_candidate_panel.ui_language)
+        if self.mesh_candidate_panel.theme_mode == "light":
+            self.apply_theme_mode(self.mesh_candidate_panel.theme_mode)
+
+    def _finished(self, _):
+        self.mesh_candidate_panel._invalidate_replacement()
+        self.mesh_candidate_panel._unsubscribe()
+
+    def reject(self):
+        self.mesh_candidate_panel.request_close()
 
     def closeEvent(self, event):
-        if self._task is not None:
+        if self.mesh_candidate_panel._task is not None:
             event.ignore()
             self.reject()
         else:
-            if self.viewport is not None:
-                self.viewport.shutdown()
+            vp = self.viewport
+            if vp is not None and hasattr(vp, "shutdown"):
+                vp.shutdown()
             super().closeEvent(event)
 
 
@@ -4402,6 +4807,12 @@ class MeshWorkflow(QObject):
                 if getattr(self.host, "ui_language", "en") == "ko"
                 else "Create or open a model, then create its material and section first."
             )
+            return
+        if hasattr(self.host, "open_mesh_micro_panel"):
+            self.host.open_mesh_micro_panel(source_kind="general_mesher")
+            return
+        if hasattr(self.host, "open_mesh_candidate_dock"):
+            self.host.open_mesh_candidate_dock(source_kind="general_mesher")
             return
         self.dialog = MeshCandidateDialog(
             self.host.session,

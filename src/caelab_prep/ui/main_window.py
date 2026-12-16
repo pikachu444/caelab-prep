@@ -77,8 +77,10 @@ _KO_ACTION_LABELS = {
     "edit.redo": "다시 실행",
     "edit.reload": "속성 다시 읽기",
     "mesh.import": "외부 메시 가져오기…",
-    "mesh.general_mesher": "범용 CAD 메시 (caelab-mesher)…",
-    "mesh.candidate": "CAD / 메시 후보 검토…",
+    "mesh.general_mesher": "CAD 메시 생성…",
+    "mesh.controls": "상세 메시 옵션…",
+    "mesh.quality_repair": "품질 검사 · 자동 개선…",
+    "mesh.candidate": "후보 비교 · 채택…",
     "mesh.structured_builder": "구조화 사각 / 스윕 육면체 메시…",
     "mesh.geometry_features": "형상 특징선 검사…",
     "mesh.move_nodes": "절점 좌표 이동…",
@@ -138,8 +140,10 @@ _RIBBON_ICON_TEXT = {
     "edit.redo": ("Redo", "다시 실행"),
     "edit.reload": ("Reload", "다시 읽기"),
     "mesh.import": ("Import mesh", "외부 메시"),
-    "mesh.general_mesher": ("General CAD", "범용 CAD 메시"),
-    "mesh.candidate": ("Candidate", "후보 검토"),
+    "mesh.general_mesher": ("CAD Mesh", "CAD 메시"),
+    "mesh.controls": ("Mesh Params", "상세 옵션"),
+    "mesh.quality_repair": ("Quality Repair", "품질 개선"),
+    "mesh.candidate": ("Compare", "후보 비교"),
     "mesh.structured_builder": ("Structured", "구조화 메시"),
     "mesh.geometry_features": ("Features", "형상 특징선"),
     "mesh.move_nodes": ("Move nodes", "절점 이동"),
@@ -176,7 +180,7 @@ class MainWindow(PrepController, PrepWorkspace, QMainWindow):
     operationFinished = Signal(str, bool)
     selectionChanged = Signal(dict)
     _sessionEvent = Signal(object)
-    LAYOUT_VERSION = 5
+    LAYOUT_VERSION = 7
 
     def __init__(self, session=None, *, enable_viewport: bool = True, presentation=None,
                  settings=None, theme_mode: str | None = None, ui_language: str | None = None):
@@ -205,6 +209,11 @@ class MainWindow(PrepController, PrepWorkspace, QMainWindow):
         self.build_workspace(enable_viewport=enable_viewport)
         native_commands = presentation in (None, "beidprep")
         configure_native(self, presentation or "beidprep", native_commands=native_commands)
+        if presentation is None:
+            self.set_inspector_layout("below", _initial=True)
+        else:
+            self._inspector_layout_mode = "beside" if self.reference_adapter.docks.adjacent else "below"
+            self._sync_inspector_layout_actions(self._inspector_layout_mode)
         if not native_commands and hasattr(self, "prep_context_bar"):
             self.removeToolBar(self.prep_context_bar)
             self.prep_context_bar.hide()
@@ -325,6 +334,17 @@ class MainWindow(PrepController, PrepWorkspace, QMainWindow):
         active_dialog = getattr(self.mesh_workflow, "dialog", None)
         if active_dialog is not None and hasattr(active_dialog, "apply_theme_mode"):
             active_dialog.apply_theme_mode(target)
+        for widget_attr in (
+            "mesh_candidate_panel",
+            "mesh_micro_panel",
+            "mesh_parameters_dialog",
+            "quality_repair_dialog",
+        ):
+            widget = getattr(self, widget_attr, None)
+            if widget is not None and hasattr(widget, "apply_theme_mode"):
+                widget.apply_theme_mode(target)
+        if hasattr(self, "mesh_candidate_dialog") and self.mesh_candidate_dialog is not None:
+            self.mesh_candidate_dialog.setStyleSheet(build_stylesheet(target))
 
     def apply_ui_language(self, lang: str) -> None:
         target = "ko" if str(lang).strip().lower() == "ko" else "en"
@@ -397,6 +417,15 @@ class MainWindow(PrepController, PrepWorkspace, QMainWindow):
         self._selection_type_menu.actions[1].setText("절점" if ko else "Nodes")
         self.dark_theme_action.setText("다크 테마" if ko else "Dark theme")
         self.korean_ui_action.setText("한국어 UI" if ko else "Korean UI")
+        if hasattr(self, "inspector_layout_menu"):
+            self.inspector_layout_menu.setTitle("속성창 배치" if ko else "Inspector layout")
+            self.inspector_below_action.setText("모델 트리 아래 (세로 분할 · 기본)" if ko else "Below model tree (Default)")
+            self.inspector_beside_action.setText("모델 트리 옆 (가로 나란히)" if ko else "Beside model tree (2-column)")
+            self.inspector_floating_action.setText("플로팅 창 분리" if ko else "Floating window")
+        if hasattr(self, "view_micro_panel_action"):
+            self.view_micro_panel_action.setText("메시 생성 빠른 패널" if ko else "Mesh generate overlay")
+            self.view_parameters_action.setText("상세 메시 옵션…" if ko else "Mesh parameters…")
+            self.view_quality_action.setText("품질 검사 · 자동 개선…" if ko else "Quality check & repair…")
 
         # Dock titles, filter placeholder, tree & message headers, inspector tabs
         if ko:
@@ -415,6 +444,13 @@ class MainWindow(PrepController, PrepWorkspace, QMainWindow):
             self.property_tabs.setTabText(1, tab1)
 
         self.model_filter.setPlaceholderText("모델 객체 검색" if ko else "Filter model objects")
+        if hasattr(self, "browser_tabs"):
+            self.browser_tabs.setTabText(0, "모델 트리" if ko else "Model")
+            self.local_rules_table.setHorizontalHeaderLabels(
+                ["규칙 유형", "적용 대상", "설정 값"] if ko else ["Rule", "Target", "Parameters"]
+            )
+            self.browser_edit_rules_button.setText("상세 옵션…" if ko else "Parameters…")
+            self.browser_clear_rules_button.setText("초기화" if ko else "Clear")
         headers = _KO_TREE_HEADERS if ko else _EN_TREE_HEADERS
         for col, title in enumerate(headers):
             self.model_tree.model().setHeaderData(col, Qt.Orientation.Horizontal, title)
@@ -469,6 +505,23 @@ class MainWindow(PrepController, PrepWorkspace, QMainWindow):
         active_dialog = getattr(self.mesh_workflow, "dialog", None)
         if active_dialog is not None and hasattr(active_dialog, "apply_ui_language"):
             active_dialog.apply_ui_language(target)
+        if hasattr(self, "mesh_candidate_dialog"):
+            self.mesh_candidate_dialog.setWindowTitle(
+                "후보 비교 · 생성 패널 — CourantPrep 2026" if ko else "Mesh candidate & comparison — CourantPrep 2026"
+            )
+        if hasattr(self, "_candidate_dialog_close"):
+            self._candidate_dialog_close.setText("닫기" if ko else "Close")
+        for widget_attr in (
+            "mesh_candidate_panel",
+            "mesh_micro_panel",
+            "mesh_parameters_dialog",
+            "quality_repair_dialog",
+        ):
+            widget = getattr(self, widget_attr, None)
+            if widget is not None and hasattr(widget, "apply_ui_language"):
+                widget.apply_ui_language(target)
+        if hasattr(self, "_sync_browser_local_rules"):
+            self._sync_browser_local_rules()
 
     def _sync_ribbon_texts(self, *, ko: bool) -> None:
         if self.presentation not in (None, "beidprep"):

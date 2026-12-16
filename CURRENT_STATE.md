@@ -1,5 +1,14 @@
 # 현재 구현과 남은 작업
 
+## Phase UI-3 (`[PREP-UI-03]` [#112](https://github.com/pikachu444/caelab-prep/issues/112)) HyperMesh형 좌측 적층·3D 마이크로패널·상세 메시 옵션·품질 자동 개선 — 2026-12-16
+
+- **좌측 1열 세로 적층·자유 배치 및 `국부 메시` 탭 (`ui/prep_workspace.py`, `ui/main_window.py`)**:
+  - `MainWindow.LAYOUT_VERSION = 7`로 기본 네이티브 화면에서 `모델 트리`(`모델 트리 | 국부 메시 (N)` 탭) 아래에 `속성 검사기`를 세로 배치(`~22%` 좌측폭 · `~78%` 중앙 3D VTK 뷰포트)하고, `보기 → 속성창 배치`에서 `모델 트리 아래(기본) / 모델 트리 옆(2열) / 플로팅 창 분리` 전환을 지원합니다(`presentation="beidprep"` 명시 호출은 2열 가로 참조 레이아웃 보존).
+- **비모달 3D 마이크로패널 및 플로팅 작업 창 (`ui/mesh_micro_panel.py`, `ui/mesh_controls_dock.py`, `ui/quality_repair_dock.py`, `ui/mesh_workflow.py`)**:
+  - **우측 상시 도크를 제거**하고, 3D 뷰포트 폭을 축소하지 않는 우측 상단 컴팩트 **`MeshMicroPanel`**(`메시 생성 (CAD)` 오버레이)과 여유로운 2열 **`MeshParametersDialog`**(`상세 메시 옵션` — `모서리 분할 · 홀 동심층 · 곡률 세분화 · 파트·면 크기 · 형상 보존` 5종 규칙 ↔ `GeneralMeshOptions.controls`·좌측 `국부 메시` 탭 실시간 동기화), 비모달 **`QualityRepairDialog`**(`품질 검사 · 자동 개선` — `caelab_mesher.reconstruction.tet_optimizer` `fix_quality`·`reconstruct_cavity` 3D 미리보기/강조), 비모달 **`mesh_candidate_dialog`**(`후보 비교`)를 연결했습니다.
+  - 기존 모달 `MeshCandidateDialog` 호환(`@property def viewport` 3D 미리보기 위임·단일 `QScrollArea` 불변식)과 한국어/영어·다크/라이트 동적 전환을 유지하고, 표준 한국어 CAE 용어(`상세 메시 옵션`, `적용된 국부 크기 규칙`, `홀 동심층`, `선택 주변 재메시`, `주변 확장 층 (Ring) · 최대 반복 횟수`)로 정제했습니다.
+- **회귀 시험 및 CI 등록**: `tests/test_prep_ui3_docks.py`를 작성·확장하고 [CI 워크플로](.github/workflows/prep-tests.yml) `qt-document` 잡에 등록했으며, `tests/test_prep_presentation.py`·`tests/test_courant_workspace.py`를 시안 A 및 `beidprep` 병행 검증에 맞게 갱신했습니다.
+
 ## Phase UI-1 + Phase UI-2 (`[PREP-UI-01]` [#110](https://github.com/pikachu444/caelab-prep/issues/110)) 공학용 크롬·다크 기본 테마·8모드 리본·CalculiX GUI 내보내기 — 2026-12-16
 
 - **기본 다크 테마 및 공유 설정 영속성 (`ui/main_window.py`)**: `CAELAB_THEME_MODE` 환경변수와 저장된 설정이 없을 때 독립 `caelab-prep` 기본 테마를 `"dark"`로 전환하고, `&보기 → 다크 테마` 토글 및 `("CAELAB", "WorkbenchUI")`·앱 설정 영속성(CLI `--settings-file` 격리 유지)을 연결했습니다.

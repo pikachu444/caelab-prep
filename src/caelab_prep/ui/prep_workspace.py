@@ -12,12 +12,12 @@ timing follows the retained controller.
 from collections.abc import Mapping
 from dataclasses import replace
 
-from PySide6.QtCore import QEvent, QObject, QSize, Qt
+from PySide6.QtCore import QEvent, QObject, QSignalBlocker, QSize, Qt
 from PySide6.QtGui import QActionGroup
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu,
+    QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu,
     QProgressBar, QPushButton, QScrollArea, QSizePolicy,
-    QSplitter, QStackedWidget, QTabBar, QTabWidget, QToolBar, QToolButton, QTreeWidget, QVBoxLayout, QWidget,
+    QSplitter, QStackedWidget, QTabBar, QTableWidget, QTableWidgetItem, QTabWidget, QToolBar, QToolButton, QTreeWidget, QVBoxLayout, QWidget,
 )
 
 from .design import build_stylesheet
@@ -204,6 +204,7 @@ class PrepWorkspace:
         self._install_navigation()
         self._install_inspector()
         self._install_notices()
+        self._install_mesh_docks()
         self._install_status()
         self.splitDockWidget(self.model_dock, self.properties_dock, Qt.Orientation.Vertical)
         self.resizeDocks([self.model_dock], [320], Qt.Orientation.Horizontal)
@@ -339,6 +340,8 @@ class PrepWorkspace:
         self.viewport_frame.installEventFilter(self._view_toolbar_filter)
         self.viewport_frame.layout().insertWidget(1, self.viewport_inspection_bar)
         self.setCentralWidget(self.viewport_frame)
+        self._last_docked_inspector_mode = "below"
+        self._inspector_layout_mode = "beside" if getattr(self, "presentation", None) == "beidprep" else "below"
 
     def preview_candidate_mesh(self, candidate, *, title: str | None = None, reset_camera: bool = True) -> dict:
         """Display an unapplied hybrid/revolved/structured candidate in the workspace 3D view."""
@@ -354,6 +357,8 @@ class PrepWorkspace:
     def clear_candidate_preview(self) -> None:
         self._candidate_preview = None
         self.refresh_document(rebuild_viewport=True)
+        if hasattr(self, "mesh_micro_panel"):
+            self.mesh_micro_panel.sync_status()
 
     def _present_candidate_preview(self, *, reset_camera: bool = False) -> None:
         preview = getattr(self, "_candidate_preview", None)
@@ -381,6 +386,8 @@ class PrepWorkspace:
             self.pick_mode.setEnabled(True)
         if hasattr(self, "viewport_inspection_bar"):
             self.viewport_inspection_bar.bind_viewport(self.viewport)
+        if hasattr(self, "mesh_micro_panel"):
+            self.mesh_micro_panel.sync_status()
 
     def _view_commands(self):
         bar = QToolBar("Model view", self)
@@ -427,6 +434,27 @@ class PrepWorkspace:
             lambda checked: getattr(self, "apply_ui_language", lambda *_: None)("ko" if checked else "en")
         )
         self._view_menu.addSeparator()
+        self.inspector_layout_menu = self._view_menu.addMenu("Inspector layout")
+        self.inspector_layout_menu.setObjectName("inspectorLayoutMenu")
+        self._inspector_layout_group = QActionGroup(self.inspector_layout_menu)
+        self._inspector_layout_group.setExclusive(True)
+        self.inspector_below_action = self.inspector_layout_menu.addAction("Below model tree (Default)")
+        self.inspector_below_action.setObjectName("view.inspector_below")
+        self.inspector_below_action.setCheckable(True)
+        self.inspector_below_action.setData("below")
+        self.inspector_beside_action = self.inspector_layout_menu.addAction("Beside model tree (2-column)")
+        self.inspector_beside_action.setObjectName("view.inspector_beside")
+        self.inspector_beside_action.setCheckable(True)
+        self.inspector_beside_action.setData("beside")
+        self.inspector_floating_action = self.inspector_layout_menu.addAction("Floating window")
+        self.inspector_floating_action.setObjectName("view.inspector_floating")
+        self.inspector_floating_action.setCheckable(True)
+        self.inspector_floating_action.setData("floating")
+        for act in (self.inspector_below_action, self.inspector_beside_action, self.inspector_floating_action):
+            self._inspector_layout_group.addAction(act)
+        self.inspector_below_action.setChecked(True)
+        self._inspector_layout_group.triggered.connect(lambda act: self.set_inspector_layout(str(act.data())))
+        self._view_menu.addSeparator()
         return bar
 
     def _install_navigation(self):
@@ -435,7 +463,17 @@ class PrepWorkspace:
         layout = QVBoxLayout(browser)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        self.model_filter = QLineEdit()
+
+        self.browser_tabs = QTabWidget(browser)
+        self.browser_tabs.setObjectName("modelBrowserTabs")
+        self.browser_tabs.setDocumentMode(True)
+
+        # Tab 0: Model tree + filter
+        model_page = QWidget(self.browser_tabs)
+        model_lay = QVBoxLayout(model_page)
+        model_lay.setContentsMargins(0, 0, 0, 0)
+        model_lay.setSpacing(0)
+        self.model_filter = QLineEdit(model_page)
         self.model_filter.setObjectName("modelFilter")
         self.model_filter.setAccessibleName("Filter model objects")
         self.model_filter.setPlaceholderText("Filter model objects")
@@ -451,11 +489,49 @@ class PrepWorkspace:
         self.model_tree.visibilityRequested.connect(self._tree_visibility_requested)
         self.model_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.model_tree.customContextMenuRequested.connect(self._model_context_menu)
-        layout.addWidget(self.model_filter)
-        layout.addWidget(self.model_tree, 1)
+        model_lay.addWidget(self.model_filter)
+        model_lay.addWidget(self.model_tree, 1)
+        self.browser_tabs.addTab(model_page, "Model")
+
+        # Tab 1: Local mesh sizing rules summary synced live with MeshParametersDialog
+        rules_page = QWidget(self.browser_tabs)
+        rules_lay = QVBoxLayout(rules_page)
+        rules_lay.setContentsMargins(4, 4, 4, 4)
+        rules_lay.setSpacing(4)
+        self.local_rules_table = QTableWidget(0, 3, rules_page)
+        self.local_rules_table.setObjectName("browserLocalRules")
+        self.local_rules_table.setHorizontalHeaderLabels(["Rule", "Target", "Parameters"])
+        self.local_rules_table.verticalHeader().hide()
+        self.local_rules_table.verticalHeader().setDefaultSectionSize(22)
+        self.local_rules_table.horizontalHeader().setStretchLastSection(True)
+        self.local_rules_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.local_rules_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.local_rules_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.local_rules_table.setAlternatingRowColors(True)
+        self.local_rules_table.doubleClicked.connect(self._browser_rule_activated)
+        rules_lay.addWidget(self.local_rules_table, 1)
+        rule_btns = QHBoxLayout()
+        rule_btns.setContentsMargins(0, 0, 0, 0)
+        rule_btns.setSpacing(4)
+        self.browser_edit_rules_button = QPushButton("Parameters…", rules_page)
+        self.browser_edit_rules_button.setObjectName("browserEditRulesButton")
+        self.browser_edit_rules_button.clicked.connect(lambda: self.open_mesh_controls())
+        self.browser_clear_rules_button = QPushButton("Clear", rules_page)
+        self.browser_clear_rules_button.setObjectName("browserClearRulesButton")
+        self.browser_clear_rules_button.setEnabled(False)
+        self.browser_clear_rules_button.clicked.connect(
+            lambda: self.mesh_controls_panel.clear_all() if hasattr(self, "mesh_controls_panel") else None
+        )
+        rule_btns.addWidget(self.browser_edit_rules_button, 1)
+        rule_btns.addWidget(self.browser_clear_rules_button)
+        rules_lay.addLayout(rule_btns)
+        self.browser_tabs.addTab(rules_page, "Mesh rules")
+
+        layout.addWidget(self.browser_tabs, 1)
         self.model_dock = create_dock(self, "modelDock", "Model browser", browser,
                                      Qt.DockWidgetArea.LeftDockWidgetArea, self._view_menu)
         self.model_dock.setMinimumWidth(260)
+        self.model_dock.setMinimumHeight(180)
 
     def _model_context_menu(self, position):
         index = self.model_tree.indexAt(position)
@@ -530,6 +606,7 @@ class PrepWorkspace:
                                           Qt.DockWidgetArea.LeftDockWidgetArea, self._view_menu)
         self.properties_dock.setMinimumWidth(260)
         self.properties_dock.setMinimumHeight(290)
+        self.properties_dock.topLevelChanged.connect(self._on_properties_dock_top_level_changed)
         self._clear_form()
 
     def _install_notices(self):
@@ -543,6 +620,211 @@ class PrepWorkspace:
         self.messages.header().setStretchLastSection(True)
         self.messages_dock = create_dock(self, "messagesDock", "Messages", self.messages,
                                         Qt.DockWidgetArea.BottomDockWidgetArea, self._view_menu)
+
+    def _install_mesh_docks(self):
+        from .design import build_stylesheet
+        from .mesh_controls_dock import MeshParametersDialog
+        from .mesh_micro_panel import MeshMicroPanel
+        from .mesh_workflow import MeshCandidatePanel
+        from .quality_repair_dock import QualityRepairDialog
+
+        lang = getattr(self, "ui_language", "en")
+        theme = getattr(self, "theme_mode", "dark")
+
+        self.mesh_parameters_dialog = MeshParametersDialog(self, language=lang, theme_mode=theme)
+        self.mesh_controls_dock = self.mesh_parameters_dialog
+        self.mesh_controls_panel = self.mesh_parameters_dialog.panel
+
+        self.mesh_candidate_panel = MeshCandidatePanel(
+            self.session,
+            self,
+            viewport=self.viewport,
+            host=self,
+            language=lang,
+            theme_mode=theme,
+            initial_source_kind="general_mesher",
+            docked=True,
+            controls_provider=self.mesh_parameters_dialog.current_controls,
+        )
+        cand_dialog = QDialog(self)
+        cand_dialog.setObjectName("meshCandidateDialog")
+        cand_dialog.setModal(False)
+        cand_dialog.resize(620, 620)
+        cand_dialog.setMinimumSize(480, 440)
+        cand_dialog.setWindowTitle("후보 비교 · 생성 패널 — CourantPrep 2026" if lang == "ko" else "Mesh candidate & comparison — CourantPrep 2026")
+        cand_dialog.setStyleSheet(build_stylesheet(theme))
+        cand_lay = QVBoxLayout(cand_dialog)
+        cand_lay.setContentsMargins(6, 6, 6, 6)
+        cand_lay.setSpacing(6)
+        cand_lay.addWidget(self.mesh_candidate_panel, 1)
+        cand_footer = QHBoxLayout()
+        cand_footer.setContentsMargins(2, 0, 2, 0)
+        cand_footer.addStretch(1)
+        self._candidate_dialog_close = QPushButton("닫기" if lang == "ko" else "Close", cand_dialog)
+        self._candidate_dialog_close.clicked.connect(cand_dialog.hide)
+        cand_footer.addWidget(self._candidate_dialog_close)
+        cand_lay.addLayout(cand_footer)
+        self.mesh_candidate_dialog = cand_dialog
+        self.mesh_candidate_dock = cand_dialog
+        cand_dialog.hide()
+
+        self.mesh_micro_panel = MeshMicroPanel(
+            self,
+            candidate_panel=self.mesh_candidate_panel,
+            controls_panel=self.mesh_controls_panel,
+            language=lang,
+            theme_mode=theme,
+            parent=self.viewport_frame,
+            anchor_widget=self.viewport_inspection_bar,
+        )
+
+        self.quality_repair_dialog = QualityRepairDialog(
+            self.session,
+            self,
+            viewport=self.viewport,
+            host=self,
+            language=lang,
+            theme_mode=theme,
+        )
+        self.quality_repair_dock = self.quality_repair_dialog
+        self.quality_repair_panel = self.quality_repair_dialog.panel
+
+        self.mesh_controls_panel.controls_changed.connect(self.mesh_candidate_panel.refresh_controls_badge)
+        self.mesh_controls_panel.controls_changed.connect(self._sync_browser_local_rules)
+        self.mesh_candidate_panel.candidateStateChanged.connect(self.mesh_micro_panel.sync_status)
+        self.mesh_candidate_panel.closeRequested.connect(self.mesh_candidate_dialog.hide)
+
+        self.view_micro_panel_action = self._view_menu.addAction("Mesh generate overlay")
+        self.view_micro_panel_action.setObjectName("view.mesh_micro_panel")
+        self.view_micro_panel_action.triggered.connect(lambda: self.open_mesh_micro_panel())
+        self.view_parameters_action = self._view_menu.addAction("Mesh parameters…")
+        self.view_parameters_action.setObjectName("view.mesh_parameters")
+        self.view_parameters_action.triggered.connect(lambda: self.open_mesh_controls())
+        self.view_quality_action = self._view_menu.addAction("Quality check & repair…")
+        self.view_quality_action.setObjectName("view.quality_repair")
+        self.view_quality_action.triggered.connect(lambda: self.open_quality_repair())
+
+        self._sync_browser_local_rules()
+
+    def _browser_rule_activated(self, index) -> None:
+        if not hasattr(self, "mesh_controls_panel") or not index.isValid():
+            self.open_mesh_controls()
+            return
+        rule_index = getattr(self.mesh_controls_panel, "_rule_index", ())
+        row = index.row()
+        tab_map = {"edge": 0, "washer": 1, "curvature": 2, "entity": 3, "protection": 4}
+        tab_idx = tab_map.get(rule_index[row][0], 0) if 0 <= row < len(rule_index) else None
+        self.open_mesh_controls(tab_index=tab_idx)
+
+    def _sync_browser_local_rules(self, *_args) -> None:
+        if not hasattr(self, "local_rules_table") or not hasattr(self, "mesh_controls_panel"):
+            return
+        src_table = self.mesh_controls_panel.rules_table
+        n_rows = src_table.rowCount()
+        self.local_rules_table.setRowCount(n_rows)
+        for r in range(n_rows):
+            for c in range(3):
+                src_item = src_table.item(r, c)
+                txt = src_item.text() if src_item is not None else ""
+                item = QTableWidgetItem(txt)
+                item.setToolTip(txt)
+                self.local_rules_table.setItem(r, c, item)
+        self.local_rules_table.resizeColumnsToContents()
+        ko = getattr(self, "ui_language", "en") == "ko"
+        base = "국부 메시" if ko else "Mesh rules"
+        self.browser_tabs.setTabText(1, f"{base} ({n_rows})" if n_rows else base)
+        self.browser_clear_rules_button.setEnabled(n_rows > 0)
+
+    def _on_properties_dock_top_level_changed(self, floating: bool) -> None:
+        if getattr(self, "_changing_inspector_layout", False):
+            return
+        if floating:
+            self._inspector_layout_mode = "floating"
+            self._sync_inspector_layout_actions("floating")
+        else:
+            mode = getattr(self, "_last_docked_inspector_mode", "below")
+            self._inspector_layout_mode = mode
+            self._sync_inspector_layout_actions(mode)
+
+    def _sync_inspector_layout_actions(self, mode: str) -> None:
+        for act, key in (
+            (getattr(self, "inspector_below_action", None), "below"),
+            (getattr(self, "inspector_beside_action", None), "beside"),
+            (getattr(self, "inspector_floating_action", None), "floating"),
+        ):
+            if act is not None:
+                with QSignalBlocker(act):
+                    act.setChecked(key == mode)
+
+    def set_inspector_layout(self, mode: str, *, _initial: bool = False) -> None:
+        target = str(mode or "below").strip().lower()
+        if target not in ("below", "beside", "floating"):
+            target = "below"
+        self._inspector_layout_mode = target
+        if target in ("below", "beside"):
+            self._last_docked_inspector_mode = target
+        self._sync_inspector_layout_actions(target)
+
+        self._changing_inspector_layout = True
+        try:
+            if target == "below":
+                self.properties_dock.setFloating(False)
+                self.removeDockWidget(self.properties_dock)
+                self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.properties_dock)
+                self.splitDockWidget(self.model_dock, self.properties_dock, Qt.Orientation.Vertical)
+                self.properties_dock.show()
+            elif target == "beside":
+                self.properties_dock.setFloating(False)
+                self.removeDockWidget(self.properties_dock)
+                self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.properties_dock)
+                self.splitDockWidget(self.model_dock, self.properties_dock, Qt.Orientation.Horizontal)
+                self.properties_dock.show()
+            else:
+                self.properties_dock.show()
+                self.properties_dock.setFloating(True)
+                self.properties_dock.resize(360, max(440, min(580, self.height() - 160)))
+                self.properties_dock.raise_()
+        finally:
+            self._changing_inspector_layout = False
+
+        if target in ("below", "beside"):
+            self._sizing_initial_sidebar = _initial
+            try:
+                self._size_initial_sidebar()
+            finally:
+                self._sizing_initial_sidebar = False
+
+    def open_mesh_micro_panel(self, *, source_kind: str | None = "general_mesher"):
+        if source_kind is not None and hasattr(self, "mesh_candidate_panel"):
+            idx = self.mesh_candidate_panel.source_kind.findData(source_kind)
+            if idx >= 0 and self.mesh_candidate_panel.source_kind.currentIndex() != idx:
+                self.mesh_candidate_panel.source_kind.setCurrentIndex(idx)
+        self.mesh_micro_panel.show()
+        self.mesh_micro_panel.reposition()
+        self.mesh_micro_panel.raise_()
+        return self.mesh_micro_panel
+
+    def open_mesh_candidate_dock(self, *, source_kind: str | None = "general_mesher"):
+        if source_kind is not None:
+            idx = self.mesh_candidate_panel.source_kind.findData(source_kind)
+            if idx >= 0 and self.mesh_candidate_panel.source_kind.currentIndex() != idx:
+                self.mesh_candidate_panel.source_kind.setCurrentIndex(idx)
+        self.mesh_candidate_dialog.show()
+        self.mesh_candidate_dialog.raise_()
+        return self.mesh_candidate_dialog
+
+    def open_mesh_controls(self, *, tab_index: int | None = None):
+        if tab_index is not None:
+            self.mesh_parameters_dialog.focus_tab(int(tab_index))
+        self.mesh_parameters_dialog.show()
+        self.mesh_parameters_dialog.raise_()
+        return self.mesh_parameters_dialog
+
+    def open_quality_repair(self):
+        self.quality_repair_dialog.refresh_from_host(force=False)
+        self.quality_repair_dialog.show()
+        self.quality_repair_dialog.raise_()
+        return self.quality_repair_dialog
 
     def _install_status(self):
         self.statusBar().addPermanentWidget(self.document_state)
@@ -592,11 +874,29 @@ class PrepWorkspace:
                     button.update()
 
     def _size_initial_sidebar(self):
+        mode = getattr(self, "_inspector_layout_mode", "below")
+        width = max(800, self.width())
+        height = max(480, self.height())
+        if getattr(self, "presentation", None) is None and mode == "below":
+            col_w = max(290, min(340, round(width * 0.22)))
+            avail_h = max(440, height - 110)
+            prop_h = max(300, round(avail_h * 0.45)) if height <= 720 else max(310, round(avail_h * 0.44))
+            model_h = max(180, avail_h - prop_h)
+            self.resizeDocks([self.model_dock], [col_w], Qt.Orientation.Horizontal)
+            self.resizeDocks([self.model_dock, self.properties_dock], [model_h, prop_h], Qt.Orientation.Vertical)
+            return
+        if getattr(self, "presentation", None) is None and mode == "floating":
+            col_w = max(290, min(340, round(width * 0.22)))
+            self.resizeDocks([self.model_dock], [col_w], Qt.Orientation.Horizontal)
+            return
         if hasattr(self, "reference_adapter"):
-            if getattr(self, "ui_language", "en") == "ko" and (self.presentation or "beidprep") == "beidprep":
-                width = max(800, self.width())
-                tree_width = max(260, min(360, round(width * 0.19)))
-                prop_width = max(260, round(width * 0.185))
+            if (getattr(self, "ui_language", "en") == "ko" or mode == "beside") and (self.presentation or "beidprep") == "beidprep":
+                if getattr(self, "ui_language", "en") == "ko":
+                    tree_width = max(260, min(360, round(width * 0.19)))
+                    prop_width = max(260, round(width * 0.185))
+                else:
+                    tree_width = max(250, min(340, round(width * 0.18)))
+                    prop_width = max(240, round(width * 0.16))
                 self.resizeDocks([self.model_dock, self.properties_dock], [tree_width, prop_width], Qt.Orientation.Horizontal)
                 return
             self.reference_adapter.resize(self.reference_bindings)

@@ -32,8 +32,9 @@ def ribbon_modes(host):
             host.edges_action, host.hide_selected_action, host.isolate_action, host.show_all_action,
         )),
         ("mesh_create", "Mesh Generate", "메시 생성", (
-            host.mesh_workflow.general_mesh_action, host.mesh_workflow.mesh_action,
-            host.mesh_workflow.structured_mesh_action, host.mesh_import.action,
+            host.mesh_workflow.general_mesh_action, host.mesh_controls_action,
+            host.mesh_workflow.mesh_action, host.mesh_workflow.structured_mesh_action,
+            host.mesh_import.action,
         )),
         ("mesh_edit", "Mesh Edit", "메시 편집", (
             host.node_move_action, host.node_merge_action, host.shell_normal_action,
@@ -41,7 +42,8 @@ def ribbon_modes(host):
             host.part_reassignment_action, host.prepared_mesh_action,
         )),
         ("quality", "Quality · Repair", "품질·수정", (
-            host.mesh_workflow.features_action, host.node_merge_action, host.shell_normal_action,
+            host.quality_repair_action, host.mesh_workflow.features_action,
+            host.node_merge_action, host.shell_normal_action,
             host.edge_split_action, host.element_deletion_action, host.reload_properties_action,
         )),
         ("material", "Material · Section", "재료·단면", (
@@ -74,9 +76,10 @@ def menu_sections(host):
         ("&Model", (groups["Material"], groups["Section"], groups["Selection"],
                     groups["Object"], groups["Assignment"])),
         ("&Mesh", ((host.mesh_import.action, host.mesh_workflow.general_mesh_action,
-                    host.mesh_workflow.mesh_action,
+                    host.mesh_controls_action, host.mesh_workflow.mesh_action,
                     host.mesh_workflow.structured_mesh_action, host.mesh_workflow.features_action),
-                   (host.node_move_action, host.node_merge_action, host.shell_normal_action, host.element_deletion_action,
+                   (host.quality_repair_action, host.node_move_action, host.node_merge_action,
+                    host.shell_normal_action, host.element_deletion_action,
                     host.edge_split_action, host.part_reassignment_action, host.prepared_mesh_action))),
         ("&Conditions", (groups["Curve"], groups["Conditions"])),
         ("&View", ((host.fit_action, host.fit_selected_action, host.iso_action,

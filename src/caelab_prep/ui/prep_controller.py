@@ -149,6 +149,10 @@ class PrepController:
                                                    action_id="mesh.delete_elements")
         self.part_reassignment_action = self._action("mesh", "Move elements to PART…", self.open_part_reassignment,
                                                     action_id="mesh.reassign_parts")
+        self.mesh_controls_action = self._action("set", "Mesh controls…", self.open_mesh_controls,
+                                                 action_id="mesh.controls")
+        self.quality_repair_action = self._action("apply", "Quality repair / cavity…", self.open_quality_repair,
+                                                  action_id="mesh.quality_repair")
 
     def open_part_reassignment(self):
         from .element_edits import PartReassignmentDialog
@@ -302,6 +306,11 @@ class PrepController:
             self._last_presented_document = summary.get("document_id")
             self._last_presented_epoch = summary.get("document_epoch")
             self._last_presented_revision = summary.get("revision", 0)
+            if hasattr(self, "mesh_candidate_panel") and self.mesh_candidate_panel._task is None:
+                self.mesh_candidate_panel._stamp = dict(summary)
+                self.mesh_candidate_panel._fill_references()
+            if hasattr(self, "quality_repair_dock") and self.quality_repair_dock.isVisible():
+                self.quality_repair_dock.refresh_from_host(force=False)
             self.statusBar().clearMessage()
         finally:
             self._updating = False
@@ -346,6 +355,8 @@ class PrepController:
         self.shell_normal_action.setEnabled(loaded and editable)
         self.element_deletion_action.setEnabled(loaded and editable)
         self.part_reassignment_action.setEnabled(loaded and editable)
+        self.mesh_controls_action.setEnabled(loaded and editable)
+        self.quality_repair_action.setEnabled(loaded and editable)
         selected_parts = self._selected_part_refs() if loaded else ()
         self.hide_selected_action.setEnabled(bool(selected_parts) and loaded and editable and self.viewport is not None)
         self.isolate_action.setEnabled(self.hide_selected_action.isEnabled())
@@ -1095,9 +1106,13 @@ class PrepController:
         self._start_task("Export Radioss deck", lambda: self.session.export_rad(str(filename)), exported)
 
     def _entity_picked(self, entity):
+        if getattr(self, "_candidate_preview", None):
+            panel = getattr(self, "mesh_candidate_panel", None)
+            if panel is not None and panel.candidate is not None:
+                panel.pick_entity(entity)
+            return
         if (self._busy or self._replacement_conflict
-                or not self._summary().get("document_id")
-                or getattr(self, "_candidate_preview", None)):
+                or not self._summary().get("document_id")):
             return
         try:
             if self.modeling.active:
