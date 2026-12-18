@@ -1,5 +1,9 @@
 # 현재 구현과 남은 작업
 
+## `caelab-mesher` 의존성 상향 (`c801917` → [`0954a92`](https://github.com/pikachu444/caelab-mesher/commit/0954a92e9953120473a30a2729d28f42782ecaa7)) — 2026-12-18
+
+- `pyproject.toml`의 `caelab-mesher` 고정 커밋을 `0954a92`로 상향해 `GEN-07`(국부 메시 제어 5종·`tet_optimizer`), `GEN-08`(단일 솔리드 `Hex8+Pyramid5+Tet4` `allow_pyramids` opt-in), [#21 수정](https://github.com/pikachu444/caelab-mesher/pull/23)(고립 `EdgeDivisionControl` 경계 보간 보존)을 기본 설치에 통합했습니다.
+
 ## Phase UI-3 (`[PREP-UI-03]` [#112](https://github.com/pikachu444/caelab-prep/issues/112)) HyperMesh형 좌측 적층·3D 마이크로패널·상세 메시 옵션·품질 자동 개선 — 2026-12-16
 
 - **좌측 1열 세로 적층·자유 배치 및 `국부 메시` 탭 (`ui/prep_workspace.py`, `ui/main_window.py`)**:
