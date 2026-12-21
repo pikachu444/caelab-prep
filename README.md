@@ -8,7 +8,7 @@
 
 | 저장소 | 정식 소유 범위 (목표 구조) | 현재 단계 / 상태 |
 |---|---|---|
-| [caelab-mesher](https://github.com/pikachu444/caelab-mesher) | Qt·Radioss 비의존 독립 CAD 메셔 백엔드 (`STEP`/`BREP`/`IGES` → `MSH 4.1`/`2.2`, 보고서 JSON, INP 등) | **Phase 1–3 + GEN-07/GEN-08 완료 (`0954a92`)** (공개 `caelab-mesher` 패키지) |
+| [caelab-mesher](https://github.com/pikachu444/caelab-mesher) | Qt·Radioss 비의존 독립 CAD 메셔 백엔드 (`STEP`/`BREP`/`IGES` → `MSH 4.1`/`2.2`, 보고서 JSON, INP 등) | **Phase 1–3 + GEN-07/08 + #24 완료 (`c80320a`)** (공개 `caelab-mesher` 패키지) |
 | **caelab-prep** (이 저장소) | **단일 정식 공용 CAE 코어**, OpenRadioss/OpenCourant 데스크톱 전처리 앱, 8개 프로그램 방식 GUI, **메시 채택·솔버 게이트·Undo 계층** | **UI-1~UI-3 + Track 2 완료** (HyperMesh형 78% 3D 뷰포트·3D 마이크로패널·상세 메시 옵션·`tet_optimizer` 품질 개선·8모드 리본·CalculiX `.inp`·`general_mesher`) |
 | [caelab-workbench](https://github.com/pikachu444/caelab-workbench) | 프로젝트·솔버 실행·결과 허브, 전문가 자문, MDO 스튜디오, Windows 통합 배포 묶음 | **Stage 7 예정** (Prep/메셔 통합 배포 허브) |
 | [REA-BeidPrep](https://github.com/pikachu444/REA-BeidPrep) | 원제품 동등성 비교·평가 기준 저장소 (`docs/reconstruction`, `scripts/evaluation`, 벤치마크 근거) | **Stage 1 출처 감사 완료** (Stage 3~6 이후 비교 기준 저장소로 전환) |
@@ -64,7 +64,7 @@ PowerShell에서 `./CAELab_Prep_Install_And_Run.bat -CreateShortcut`을 실행�
 
 ### 수동/개발자 설치
 
-Stage 3B 이후 아래 설치 명령은 Git으로 `caelab-mesher`의 고정 버전(`0954a92`)도 함께 가져옵니다. 기존 환경에서는 같은 명령으로 의존성을 갱신하세요. 별도 메셔 저장소를 복제할 필요는 없습니다.
+Stage 3B 이후 아래 설치 명령은 Git으로 `caelab-mesher`의 고정 버전(`c80320a`)도 함께 가져옵니다. 기존 환경에서는 같은 명령으로 의존성을 갱신하세요. 별도 메셔 저장소를 복제할 필요는 없습니다.
 
 Python 3.11 이상과 Git을 설치한 뒤 저장소를 엽니다. PowerShell에서 실행합니다. 기존 가상환경이 있다면 새로 만들지 말고 [설치 가이드](docs/usage.md#install-windows)에 따라 환경을 선택하세요.
 
