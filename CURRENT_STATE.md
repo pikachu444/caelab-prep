@@ -1,5 +1,9 @@
 # 현재 구현과 남은 작업
 
+## `caelab-mesher` 의존성 상향 (`0954a92` → [`c80320a`](https://github.com/pikachu444/caelab-mesher/commit/c80320a9232cad5aeafcbc80d14985dea97578de)) — 2026-12-21
+
+- `pyproject.toml`의 `caelab-mesher` 고정 커밋을 `c80320a`([PR #25](https://github.com/pikachu444/caelab-mesher/pull/25) · 이슈 `#24` 해결)로 상향해 결합 다중 볼륨 제약 분기(`sweep_topology.py`), 2.5D 계단·리브·적층 z-띠 솔리드 자동 등각 Z-띠 분해(`occ_layers.py`), STEP UTF-8 BOM 임포트 가드를 기본 설치에 통합했습니다.
+
 ## `caelab-mesher` 의존성 상향 (`c801917` → [`0954a92`](https://github.com/pikachu444/caelab-mesher/commit/0954a92e9953120473a30a2729d28f42782ecaa7)) — 2026-12-18
 
 - `pyproject.toml`의 `caelab-mesher` 고정 커밋을 `0954a92`로 상향해 `GEN-07`(국부 메시 제어 5종·`tet_optimizer`), `GEN-08`(단일 솔리드 `Hex8+Pyramid5+Tet4` `allow_pyramids` opt-in), [#21 수정](https://github.com/pikachu444/caelab-mesher/pull/23)(고립 `EdgeDivisionControl` 경계 보간 보존)을 기본 설치에 통합했습니다.
